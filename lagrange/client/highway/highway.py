@@ -1,5 +1,4 @@
 import asyncio
-import time
 from hashlib import md5
 from io import BytesIO
 from typing import TYPE_CHECKING, BinaryIO
@@ -40,7 +39,6 @@ from lagrange.utils.image import decoder as decoder_img
 from lagrange.utils.log import log
 from lagrange.utils.network import sort_servers_by_latency
 
-from .constant import _DEFAULT_VIDEO_THUMBNAIL
 from .encoders import (
     encode_audio_down_req,
     encode_audio_upload_req,
@@ -51,8 +49,10 @@ from .encoders import (
     encode_video_down_req,
     encode_video_upload_req,
 )
+from .flash_transfer import FlashTransferContext
 from .frame import read_frame, write_frame
 from .utils import calc_file_hash_and_length, timeit
+from .video import probe_video
 
 if TYPE_CHECKING:
     from lagrange.client.client import Client
@@ -66,6 +66,12 @@ class HighWaySession:
         self._session_sig: bytes | None = None
         self._session_key: bytes | None = None
         self._session_addr_list: list[tuple[str, int]] = []
+        self._sequence = 0
+        self._flash_transfer = FlashTransferContext(self.logger)
+
+    def _next_sequence(self) -> int:
+        self._sequence = 0 if self._sequence >= 100000 else self._sequence + 1
+        return self._sequence
 
     async def _get_bdh_session(self):
         rsp = await self._client.send_uni_packet(
@@ -154,9 +160,9 @@ class HighWaySession:
         data_app_id: int | None = None,
     ) -> bytes | None:
         fmd5, _, fl = calc_file_hash_and_length(*files)
-        ts = int(time.time() * 1000)
         bc = 0
         total_transfer = 0
+        response_ext = ext
         current_file = files.pop(0)
         async with HttpCat(
             *addr,
@@ -168,14 +174,14 @@ class HighWaySession:
             while True:
                 bl = current_file.read(block_size)
                 if not bl and not files:
-                    return ext
+                    return response_ext
                 elif not bl:
                     current_file = files.pop(0)
                     continue
 
                 head = encode_highway_head(
                     uin=self._client.uin,
-                    seq=0,
+                    seq=self._next_sequence(),
                     cmd=cmd,
                     cmd_id=cmd_id,
                     file_size=fl,
@@ -186,11 +192,12 @@ class HighWaySession:
                     ticket=ticket,
                     tgt=self._client._sig.tgt,
                     app_id=self._client.app_info.app_id,
-                    sub_app_id=data_app_id if data_app_id is not None else self._client.app_info.sub_app_id,
-                    timestamp=ts,
+                    sub_app_id=data_app_id if data_app_id is not None else self._client.app_info.app_id,
+                    timestamp=0,
                     ext_info=ext or b"",
                 ).encode()
 
+                session.header["Connection"] = "close" if total_transfer + len(bl) >= fl else "keep-alive"
                 rsp_http = await session.send_request(
                     "POST",
                     f"/cgi-bin/httpconn?htcmd=0x6FF0087&uin={self._client.uin}",
@@ -203,7 +210,7 @@ class HighWaySession:
                     raise ConnectionError(resp.err_code, "upload error", resp)
                 elif resp and ext:
                     if resp.ext_info:
-                        ext = resp.ext_info
+                        response_ext = resp.ext_info
                     if resp.seg_head:
                         if resp.seg_head.ticket:
                             self._session_key = resp.seg_head.ticket
@@ -432,8 +439,9 @@ class HighWaySession:
     async def upload_video(self, file: BinaryIO, gid=0, uid="", thumb: BinaryIO | None = None) -> Video:
         if not self._session_addr_list:
             await self._get_bdh_session()
+        video_info = probe_video(file)
         if thumb is None:
-            thumb = BytesIO(_DEFAULT_VIDEO_THUMBNAIL)
+            thumb = BytesIO(video_info.thumbnail)
         fmd5, fsha1, fl = calc_file_hash_and_length(file)
         tmd5, tsha1, tl = calc_file_hash_and_length(thumb)
         self.logger.debug(f"video info: {fl}B, thumb: {tl}B")
@@ -443,7 +451,21 @@ class HighWaySession:
                 await self._client.send_oidb_svc(
                     0x11EA if gid else 0x11E9,
                     100,
-                    encode_video_upload_req(gid, uid, fmd5, fsha1, fl, tmd5, tsha1, tl, 0).encode(),
+                    encode_video_upload_req(
+                        gid,
+                        uid,
+                        fmd5,
+                        fsha1,
+                        fl,
+                        video_info.width,
+                        video_info.height,
+                        video_info.duration,
+                        tmd5,
+                        tsha1,
+                        tl,
+                        video_info.thumbnail_width,
+                        video_info.thumbnail_height,
+                    ).encode(),
                     reserved=1,
                 )
             ).data
@@ -457,25 +479,12 @@ class HighWaySession:
         if index.info is None:
             raise ConnectionError("video info is missing")
         if ret.upload.ukey:
-            self.logger.debug("video not found, uploading...")
-            ext = NTV2RichMediaHighwayExt.build(
-                index.file_uuid,
-                ret.upload.ukey,
-                ret.upload.v4_addrs,
-                ret.upload.msg_info.body,
-                1048576,
-                fsha1,
-            ).encode()
-            session_sig = self._session_sig
-            if session_sig is None:
-                raise ConnectionError("session sig not found, try again later")
-            await self.upload_controller(
+            self.logger.debug("video not found, uploading via FlashTransfer...")
+            await self._flash_transfer.upload(
                 file,
-                cmd_id=1005 if gid else 1001,
-                ticket=session_sig,
-                ext=ext,
-                addrs=self._session_addr_list,
-                bs=1048576,
+                fl,
+                ret.upload.ukey,
+                1415 if gid else 1413,
             )
 
         if ret.upload.sub_file_info:

@@ -11,8 +11,11 @@ authors = [
     {name="Harcic"}
 ]
 dependencies = [
+    "av>=17.1.0",
     "cryptography>=46.0.7",
+    "pillow>=12.3.0",
     "qrcode>=7.4.2",
+    "rehashes>=0.3.0,<0.4.0",
     "typing-extensions>=4.7.0",
 ]
 keywords = ["QQ", "Tencent", "NTQQ", "Framework", "Bot", "asyncio"]

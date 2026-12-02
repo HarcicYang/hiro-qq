@@ -31,7 +31,7 @@ class NTHighwayNetwork(ProtoStruct):
 
 
 class NTHighwayHash(ProtoStruct):
-    sha1: bytes = proto_field(1)
+    sha1: list[bytes] = proto_field(1)
 
 
 class NTV2RichMediaHighwayExt(ProtoStruct):
@@ -50,13 +50,14 @@ class NTV2RichMediaHighwayExt(ProtoStruct):
         network: list[IPv4],
         msg_info: list[MsgInfoBody],
         blk_size: int,
-        hash: bytes,
+        hash: bytes | list[bytes],
     ) -> "NTV2RichMediaHighwayExt":
+        hashes = [hash] if isinstance(hash, bytes) else hash
         return cls(
             uuid=uuid,
             ukey=ukey,
             network=ipv4_to_network(network),
             msg_info=msg_info,
             blk_size=blk_size,
-            hash=NTHighwayHash(sha1=hash),
+            hash=NTHighwayHash(sha1=hashes),
         )
