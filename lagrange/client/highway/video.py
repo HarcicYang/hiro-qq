@@ -20,7 +20,7 @@ def probe_video(file: BinaryIO) -> VideoInfo:
     position = file.tell()
     file.seek(0)
     try:
-        with av.open(file) as container:
+        with av.open(file, mode="r") as container:
             stream = container.streams.video[0]
             frame = next(container.decode(stream))
             if container.duration is not None:
