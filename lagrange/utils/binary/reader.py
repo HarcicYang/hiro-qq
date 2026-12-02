@@ -6,6 +6,10 @@ from typing import TypeAlias, Literal
 LENGTH_PREFIX = Literal["u8", "u16", "u32", "u64"]
 BYTES_LIKE: TypeAlias = bytes | bytearray | memoryview
 
+_U16 = struct.Struct(">H")
+_U32 = struct.Struct(">I")
+_U64 = struct.Struct(">Q")
+
 
 class Reader:
     def __init__(self, buffer: BYTES_LIKE):
@@ -24,19 +28,19 @@ class Reader:
         return v
 
     def read_u16(self) -> int:
-        v = self._buffer[self._pos : self._pos + 2]
+        v = _U16.unpack_from(self._buffer, self._pos)[0]
         self._pos += 2
-        return struct.unpack(">H", v)[0]
+        return v
 
     def read_u32(self) -> int:
-        v = self._buffer[self._pos : self._pos + 4]
+        v = _U32.unpack_from(self._buffer, self._pos)[0]
         self._pos += 4
-        return struct.unpack(">I", v)[0]
+        return v
 
     def read_u64(self) -> int:
-        v = self._buffer[self._pos : self._pos + 8]
+        v = _U64.unpack_from(self._buffer, self._pos)[0]
         self._pos += 8
-        return struct.unpack(">Q", v)[0]
+        return v
 
     def read_struct(self, format: str) -> tuple[Any, ...]:
         size = struct.calcsize(format)
@@ -45,6 +49,8 @@ class Reader:
         return struct.unpack(format, v)
 
     def read_bytes(self, length: int) -> bytes:
+        if length == 0:
+            return b""
         v = self._buffer[self._pos : self._pos + length]
         self._pos += length
         return bytes(v)

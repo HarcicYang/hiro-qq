@@ -1,51 +1,12 @@
 import struct
+from functools import lru_cache
 
 __all__ = ["qqtea_decrypt", "qqtea_encrypt"]
 
-
-def _xor(a, b):
-    op = 0xFFFFFFFF
-    a1, a2 = struct.unpack(b">LL", a[0:8])
-    b1, b2 = struct.unpack(b">LL", b[0:8])
-    return struct.pack(b">LL", (a1 ^ b1) & op, (a2 ^ b2) & op)
-
-
-def _tea_code(v, k) -> bytes:  # 传入8字节数据 16字节key
-    n = 16
-    op = 0xFFFFFFFF
-    delta = 0x9E3779B9
-    k = struct.unpack(b">LLLL", k[0:16])
-    v0, v1 = struct.unpack(b">LL", v[0:8])
-    sum_ = 0
-    i = 0
-    while i < n:  # make nuitka happy, same below
-        sum_ += delta
-        v0 += (op & (v1 << 4)) + k[0] ^ v1 + sum_ ^ (op & (v1 >> 5)) + k[1]
-        v0 &= op
-        v1 += (op & (v0 << 4)) + k[2] ^ v0 + sum_ ^ (op & (v0 >> 5)) + k[3]
-        v1 &= op
-        i += 1
-    r = struct.pack(b">LL", v0, v1)
-    return r
-
-
-def _tea_decipher(v: bytes, k: bytes) -> bytes:
-    n = 16
-    op = 0xFFFFFFFF
-    v0, v1 = struct.unpack(">LL", v[0:8])
-    k0, k1, k2, k3 = struct.unpack(b">LLLL", k[0:16])
-    delta = 0x9E3779B9
-    sum_ = (delta << 4) & op  # 左移4位 就是x16
-    i = 0
-    while i < n:
-        v1 -= ((v0 << 4) + k2) ^ (v0 + sum_) ^ ((v0 >> 5) + k3)
-        v1 &= op
-        v0 -= ((v1 << 4) + k0) ^ (v1 + sum_) ^ ((v1 >> 5) + k1)
-        v0 &= op
-        sum_ -= delta
-        sum_ &= op
-        i += 1
-    return struct.pack(b">LL", v0, v1)
+_MASK = 0xFFFFFFFF
+_DELTA = 0x9E3779B9
+_KEY = struct.Struct(">LLLL")
+_BLOCK = struct.Struct(">LL")
 
 
 class _TEA:
@@ -56,64 +17,176 @@ class _TEA:
 
     def __init__(self, secret_key: bytes):
         self.secret_key = secret_key
+        self._key = _KEY.unpack_from(secret_key)
 
     @staticmethod
     def _preprocess(data: bytes) -> bytes:
         data_len = len(data)
         filln = (8 - (data_len + 2)) % 8 + 2
-        fills = bytearray()
-        for _ in range(filln):
-            fills.append(220)
-        return bytes([(filln - 2) | 0xF8]) + fills + data + b"\x00" * 7
+        return bytes([(filln - 2) | 0xF8]) + b"\xdc" * filln + data + b"\x00" * 7
+
+    def _encrypt_block(self, v0: int, v1: int) -> tuple[int, int]:
+        k0, k1, k2, k3 = self._key
+        sum_ = _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        sum_ += _DELTA
+        v0 = (v0 + ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        v1 = (v1 + ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        return v0, v1
+
+    def _decrypt_block(self, v0: int, v1: int) -> tuple[int, int]:
+        k0, k1, k2, k3 = self._key
+        sum_ = 0xE3779B90
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x454021D7
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0xA708A81E
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x08D12E65
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x6A99B4AC
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0xCC623AF3
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x2E2AC13A
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x8FF34781
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0xF1BBCDC8
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x5384540F
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0xB54CDA56
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x1715609D
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x78DDE6E4
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0xDAA66D2B
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x3C6EF372
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        sum_ = 0x9E3779B9
+        v1 = (v1 - ((((v0 << 4) & _MASK) + k2) ^ (v0 + sum_) ^ (((v0 >> 5) & _MASK) + k3))) & _MASK
+        v0 = (v0 - ((((v1 << 4) & _MASK) + k0) ^ (v1 + sum_) ^ (((v1 >> 5) & _MASK) + k1))) & _MASK
+        return v0, v1
 
     def encrypt(self, data: bytes) -> bytes:
         data = self._preprocess(data)
-        tr = b"\0" * 8
-        to = b"\0" * 8
-        result = bytearray()
-        i = 0
-        while i < len(data):
-            o = _xor(data[i : i + 8], tr)
-            tr = _xor(_tea_code(o, self.secret_key), to)
-            to = o
-            result += tr
-            i += 8
+        result = bytearray(len(data))
+        tr0 = tr1 = to0 = to1 = 0
+        for offset in range(0, len(data), 8):
+            plain0, plain1 = _BLOCK.unpack_from(data, offset)
+            out0 = plain0 ^ tr0
+            out1 = plain1 ^ tr1
+            enc0, enc1 = self._encrypt_block(out0, out1)
+            tr0, tr1 = enc0 ^ to0, enc1 ^ to1
+            to0, to1 = out0, out1
+            _BLOCK.pack_into(result, offset, tr0, tr1)
         return bytes(result)
 
-    def decrypt(self, text: bytes) -> bytes | None:  # v不可变
+    def decrypt(self, text: bytes) -> bytes | None:
         data_len = len(text)
-        plain = _tea_decipher(text, self.secret_key)
-        pos = (plain[0] & 0x07) + 2
-        ret = plain
-        precrypt = text[0:8]
-        i = 8
-        while i < data_len:
-            x = _xor(_tea_decipher(_xor(text[i : i + 8], plain), self.secret_key), precrypt)  # 跳过了前8个字节
-            plain = _xor(x, precrypt)
-            precrypt = text[i : i + 8]
-            ret += x
-            i += 8
-        if ret[-7:] != b"\0" * 7:
+        plain0, plain1 = self._decrypt_block(*_BLOCK.unpack_from(text))
+        first_plain = _BLOCK.pack(plain0, plain1)
+        pos = (first_plain[0] & 7) + 2
+        result = bytearray(data_len)
+        _BLOCK.pack_into(result, 0, plain0, plain1)
+        precrypt0, precrypt1 = _BLOCK.unpack_from(text)
+        for offset in range(8, data_len, 8):
+            cipher0, cipher1 = _BLOCK.unpack_from(text, offset)
+            current0, current1 = self._decrypt_block(cipher0 ^ plain0, cipher1 ^ plain1)
+            _BLOCK.pack_into(result, offset, current0 ^ precrypt0, current1 ^ precrypt1)
+            plain0, plain1 = current0, current1
+            precrypt0, precrypt1 = cipher0, cipher1
+        if result[-7:] != b"\x00" * 7:
             return None
-        return ret[pos + 1 : -7]
+        return bytes(result[pos + 1 : -7])
+
+
+@lru_cache(maxsize=8)
+def _get_tea(key: bytes) -> _TEA:
+    return _TEA(key)
 
 
 def qqtea_encrypt(data: bytes, key: bytes) -> bytes:
-    return _TEA(key).encrypt(data)
+    return _get_tea(key).encrypt(data)
 
 
 def qqtea_decrypt(data: bytes, key: bytes) -> bytes | None:
-    return _TEA(key).decrypt(data)
+    return _get_tea(key).decrypt(data)
 
 
 try:
     from ftea import TEA as FTEA  # type: ignore[missing-import]
 
+    @lru_cache(maxsize=8)
+    def _get_ftea(key: bytes) -> FTEA:
+        return FTEA(key)
+
     def qqtea_encrypt(data: bytes, key: bytes) -> bytes:
-        return FTEA(key).encrypt_qq(data)
+        return _get_ftea(key).encrypt_qq(data)
 
     def qqtea_decrypt(data: bytes, key: bytes) -> bytes | None:
-        return FTEA(key).decrypt_qq(data)
+        return _get_ftea(key).decrypt_qq(data)
 
 except ImportError:
     # Leave the pure Python version in place.

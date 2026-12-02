@@ -1,10 +1,12 @@
 import asyncio
+import struct
 import time
 import traceback
 
 from .log import log
 
 _logger = log.fork("network")
+_U32 = struct.Struct(">I")
 
 
 async def probe_server(host: str, port: int, timeout: float = 1) -> float | None:
@@ -108,7 +110,7 @@ class Connection:
     async def _read_loop(self):
         try:
             while not self.closed:
-                length = int.from_bytes(await self.reader.readexactly(4), byteorder="big") - 4
+                length = _U32.unpack(await self.reader.readexactly(4))[0] - 4
                 if length:
                     await self.on_message(length)
                 else:

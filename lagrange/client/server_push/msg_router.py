@@ -46,23 +46,28 @@ class MsgPushRouter:
         typ = pkg.content_head.type
         raw_sub_type = pkg.content_head.sub_type
         sub_type = -1 if raw_sub_type is None else raw_sub_type
-        logger.debug(f"msg_push received, type: {typ}.{sub_type}")
+        if logger.is_debug:
+            logger.debug(f"msg_push received, type: {typ}.{sub_type}")
 
         if pkg.message is None:
-            logger.debug(f"msg_push has no message body: {pkg}")
+            if logger.is_debug:
+                logger.debug(f"msg_push has no message body: {pkg}")
             return None
 
         route = self._routes.get((typ, sub_type)) or self._routes.get((typ, None))
         if route is None:
             if pkg.message.buf2 is None:
-                logger.debug(f"msg_push has no protobuf payload: {pkg}")
+                if logger.is_debug:
+                    logger.debug(f"msg_push has no protobuf payload: {pkg}")
                 return None
-            payload = pkg.message.buf2.hex() if pkg.message.buf2 else pkg
-            logger.debug(f"unknown type {typ}, sub type {sub_type}: {payload}")
+            if logger.is_debug:
+                payload = pkg.message.buf2.hex() if pkg.message.buf2 else pkg
+                logger.debug(f"unknown type {typ}, sub type {sub_type}: {payload}")
             return None
 
         if route.needs_buf2 and pkg.message.buf2 is None:
-            logger.debug(f"msg_push has no protobuf payload: {pkg}")
+            if logger.is_debug:
+                logger.debug(f"msg_push has no protobuf payload: {pkg}")
             return None
 
         return await route.handler(client, pkg)

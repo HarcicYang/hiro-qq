@@ -1,6 +1,5 @@
 import hashlib
-import math
-import random
+import secrets
 
 from .curve import EllipticCurve, EllipticPoint
 
@@ -64,33 +63,25 @@ class ECDHProvider:
         return self._create_shared(sec, self._curve.G)
 
     def _create_secret(self) -> int:
-        result = 0
-
-        while result < 1 or result >= self._curve.N:
-            buffer = bytearray(random.Random().randbytes(self._curve.size + 1))
-            buffer[self._curve.size] = 0
-            result = int.from_bytes(buffer, "little")
-
-        return result
+        return secrets.randbelow(self._curve.N - 1) + 1
 
     def _create_shared(self, sec: int, pub: EllipticPoint) -> EllipticPoint:
         if sec % self._curve.N == 0 or pub.is_default:
             return EllipticPoint(0, 0)  # default
         if sec < 0:
-            self._create_shared(-sec, -pub)
+            return self._create_shared(-sec, -pub)
 
         if not self._curve.check_on(pub):
             raise AssertionError("Incorrect public key")
 
-        pr = EllipticPoint(0, 0)
-        pa = pub
-        while sec > 0:
-            if (sec & 1) > 0:
-                pr = _point_add(self._curve, pr, pa)
+        x, y, z = 0, 1, 0
+        px, py, pz = pub.x, pub.y, 1
+        for bit in bin(sec)[2:]:
+            x, y, z = _point_double(self._curve, x, y, z)
+            if bit == "1":
+                x, y, z = _point_add_jacobian(self._curve, x, y, z, px, py, pz)
 
-            pa = _point_add(self._curve, pa, pa)
-            sec >>= 1
-
+        pr = _jacobian_to_affine(self._curve, x, y, z)
         if not self._curve.check_on(pr):
             raise AssertionError("Incorrect result assertion")
         return pr
@@ -101,8 +92,6 @@ def _point_add(curve: EllipticCurve, p1: EllipticPoint, p2: EllipticPoint) -> El
         return p2
     if p2.is_default:
         return p1
-    if not (curve.check_on(p1) and curve.check_on(p2)):
-        raise AssertionError("Points is not on the curve")
 
     if p1.x == p2.x:
         if p1.y == p2.y:
@@ -114,11 +103,70 @@ def _point_add(curve: EllipticCurve, p1: EllipticPoint, p2: EllipticPoint) -> El
 
     xr = _mod(m * m - p1.x - p2.x, curve.P)
     yr = _mod(m * (p1.x - xr) - p1.y, curve.P)
-    pr = EllipticPoint(xr, yr)
+    return EllipticPoint(xr, yr)
 
-    if not curve.check_on(pr):
-        raise AssertionError("Result point is not on the curve")
-    return pr
+
+def _point_double(curve: EllipticCurve, x: int, y: int, z: int) -> tuple[int, int, int]:
+    if z == 0 or y == 0:
+        return 0, 1, 0
+
+    p = curve.P
+    yy = y * y % p
+    yyyy = yy * yy % p
+    zz = z * z % p
+    s = 4 * x * yy % p
+    m = (3 * x * x + curve.A * zz * zz) % p
+    nx = (m * m - 2 * s) % p
+    ny = (m * (s - nx) - 8 * yyyy) % p
+    nz = 2 * y * z % p
+    return nx, ny, nz
+
+
+def _point_add_jacobian(
+    curve: EllipticCurve,
+    x1: int,
+    y1: int,
+    z1: int,
+    x2: int,
+    y2: int,
+    z2: int,
+) -> tuple[int, int, int]:
+    if z1 == 0:
+        return x2, y2, z2
+    if z2 == 0:
+        return x1, y1, z1
+
+    p = curve.P
+    z1z1 = z1 * z1 % p
+    z2z2 = z2 * z2 % p
+    u1 = x1 * z2z2 % p
+    u2 = x2 * z1z1 % p
+    s1 = y1 * z2 * z2z2 % p
+    s2 = y2 * z1 * z1z1 % p
+
+    if u1 == u2:
+        if s1 != s2:
+            return 0, 1, 0
+        return _point_double(curve, x1, y1, z1)
+
+    h = (u2 - u1) % p
+    i = 4 * h * h % p
+    j = h * i % p
+    r = 2 * (s2 - s1) % p
+    v = u1 * i % p
+    nx = (r * r - j - 2 * v) % p
+    ny = (r * (v - nx) - 2 * s1 * j) % p
+    nz = ((z1 + z2) ** 2 - z1z1 - z2z2) * h % p
+    return nx, ny, nz
+
+
+def _jacobian_to_affine(curve: EllipticCurve, x: int, y: int, z: int) -> EllipticPoint:
+    if z == 0:
+        return EllipticPoint(0, 0)
+    p = curve.P
+    z_inv = pow(z, -1, p)
+    z_inv2 = z_inv * z_inv % p
+    return EllipticPoint(x * z_inv2 % p, y * z_inv2 * z_inv % p)
 
 
 def _mod(a: int, b: int) -> int:
@@ -129,11 +177,7 @@ def _mod(a: int, b: int) -> int:
 
 
 def _mod_inverse(a: int, p: int) -> int:
-    if a < 0:
-        return p - _mod_inverse(-a, p)
-
-    g = math.gcd(a, p)
-    if g != 1:
+    try:
+        return pow(a, -1, p)
+    except ValueError:
         raise AssertionError("Inverse does not exist.")
-
-    return pow(a, p - 2, p)

@@ -7,6 +7,19 @@ from lagrange.utils.crypto.tea import qqtea_encrypt
 
 BYTES_LIKE: TypeAlias = bytes | bytearray | memoryview
 
+_U8 = struct.Struct(">B")
+_U16 = struct.Struct(">H")
+_U32 = struct.Struct(">I")
+_U64 = struct.Struct(">Q")
+_I8 = struct.Struct(">b")
+_I16 = struct.Struct(">h")
+_I32 = struct.Struct(">i")
+_I64 = struct.Struct(">q")
+_F32 = struct.Struct(">f")
+_F64 = struct.Struct(">d")
+_BOOL = struct.Struct(">?")
+_HH = struct.Struct(">HH")
+
 
 class Builder:
     def __init__(self, encrypt_key: bytes | None = None):
@@ -38,15 +51,18 @@ class Builder:
         return self
 
     def pack(self, typ: int | None = None) -> bytes:
+        data = self.data
         if typ is not None:
-            return struct.pack(">HH", typ, len(self.data)) + self.data
-        return self.data
+            return _HH.pack(typ, len(data)) + data
+        return data
 
     def write_bool(self, v: bool) -> Self:
-        return self._pack("?", v)
+        self._buffer += _BOOL.pack(v)
+        return self
 
     def write_byte(self, v: int) -> Self:
-        return self._pack("b", v)
+        self._buffer += _I8.pack(v)
+        return self
 
     def write_bytes(self, v: BYTES_LIKE, *, with_length: bool = False) -> Self:
         if with_length:
@@ -61,34 +77,47 @@ class Builder:
         return self._pack(struct_fmt, *args)
 
     def write_u8(self, v: int) -> Self:
-        return self._pack("B", v)
+        if 0 <= v < 256:
+            self._buffer.append(v)
+        else:
+            self._buffer += _U8.pack(v)
+        return self
 
     def write_u16(self, v: int) -> Self:
-        return self._pack("H", v)
+        self._buffer += _U16.pack(v)
+        return self
 
     def write_u32(self, v: int) -> Self:
-        return self._pack("I", v)
+        self._buffer += _U32.pack(v)
+        return self
 
     def write_u64(self, v: int) -> Self:
-        return self._pack("Q", v)
+        self._buffer += _U64.pack(v)
+        return self
 
     def write_i8(self, v: int) -> Self:
-        return self._pack("b", v)
+        self._buffer += _I8.pack(v)
+        return self
 
     def write_i16(self, v: int) -> Self:
-        return self._pack("h", v)
+        self._buffer += _I16.pack(v)
+        return self
 
     def write_i32(self, v: int) -> Self:
-        return self._pack("i", v)
+        self._buffer += _I32.pack(v)
+        return self
 
     def write_i64(self, v: int) -> Self:
-        return self._pack("q", v)
+        self._buffer += _I64.pack(v)
+        return self
 
     def write_float(self, v: float) -> Self:
-        return self._pack("f", v)
+        self._buffer += _F32.pack(v)
+        return self
 
     def write_double(self, v: float) -> Self:
-        return self._pack("d", v)
+        self._buffer += _F64.pack(v)
+        return self
 
     def write_tlv(self, *tlvs: bytes) -> Self:
         self.write_u16(len(tlvs))

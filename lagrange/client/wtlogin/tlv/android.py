@@ -100,16 +100,23 @@ def generate_tlv547(tlv546: bytes) -> bytes:
         raise ValueError("Only support SHA256 PoW")
 
     num = int.from_bytes(src, "big")
+    dst = bytearray(num.to_bytes(max(1, (num.bit_length() + 7) // 8), "big"))
     started = time()
     cnt = 0
-    while sha256(num.to_bytes(max(1, (num.bit_length() + 7) // 8), "big")).digest() != tgt:
-        num += 1
+    while sha256(dst).digest() != tgt:
+        index = len(dst) - 1
+        while index >= 0:
+            dst[index] = (dst[index] + 1) & 0xFF
+            if dst[index]:
+                break
+            index -= 1
+        if index < 0:
+            dst.insert(0, 1)
         cnt += 1
         if cnt > 6000000:
             raise RuntimeError("Calculating PoW cost too much time, maybe something wrong")
     elapsed = int((time() - started) * 1000)
 
-    dst = num.to_bytes(max(1, (num.bit_length() + 7) // 8), "big")
     return (
         PacketBuilder()
         .write_u8(version)
@@ -178,7 +185,7 @@ class AndroidTlvBuilder(CommonTlvBuilder):
         guid: bytes,
         tgtgt_key: bytes,
     ) -> bytes:
-        key = md5(password_md5 + bytes(4) + int(uin).to_bytes(4, "big")).digest()
+        key = md5(password_md5 + bytes(4) + uin.to_bytes(4, "big")).digest()
         body = (
             cls()
             .write_i16(4)

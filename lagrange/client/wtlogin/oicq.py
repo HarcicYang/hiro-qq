@@ -1,6 +1,7 @@
 import hashlib
 import os
 import struct
+from functools import lru_cache
 
 from lagrange.client.packet import PacketBuilder
 from lagrange.info import AppInfo, DeviceInfo, SigInfo
@@ -10,6 +11,25 @@ from lagrange.utils.crypto.ecdh import ecdh
 from lagrange.utils.crypto.tea import qqtea_decrypt, qqtea_encrypt
 from lagrange.utils.log import log
 from lagrange.utils.operator import timestamp
+
+_U16 = struct.Struct(">H")
+_U32 = struct.Struct(">I")
+_SSO_UNKNOWN_BYTES = bytes.fromhex("020000000000000000000000")
+
+
+@lru_cache(maxsize=128)
+def _guid_bytes(guid: str) -> bytes:
+    return bytes.fromhex(guid)
+
+
+@lru_cache(maxsize=128)
+def _uin_bytes(uin: int) -> bytes:
+    return str(uin).encode()
+
+
+@lru_cache(maxsize=128)
+def _utf8(value: str) -> bytes:
+    return value.encode()
 
 
 def build_code2d_packet(uin: int, cmd_id: int, app_info: AppInfo, body: bytes) -> bytes:
@@ -86,7 +106,8 @@ def build_uni_packet(
     body: bytes,
     msg_type: int | None = None,
 ) -> bytes:
-    trace = f"00-{os.urandom(16).hex()}-{os.urandom(8).hex()}-01"
+    random_trace = os.urandom(24).hex()
+    trace = f"00-{random_trace[:32]}-{random_trace[32:]}-01"
 
     head: dict = {15: trace, 16: sig_info.uid}
     if app_info.os.casefold() == "android":
@@ -99,36 +120,48 @@ def build_uni_packet(
             3: bytes.fromhex(sign["extra"]),
         }
 
-    sso_header = (
-        PacketBuilder()
-        .write_u32(seq)
-        .write_u32(app_info.sub_app_id)
-        .write_u32(2052)  # locale id
-        .write_bytes(bytes.fromhex("020000000000000000000000"))
-        .write_bytes(sig_info.tgt, "u32")
-        .write_string(cmd, "u32")
-        .write_bytes(b"", "u32")
-        .write_bytes(bytes.fromhex(device_info.guid), "u32")
-        .write_bytes(b"", "u32")
-        .write_string(app_info.current_version, "u16")
-        .write_bytes(proto_encode(head), "u32")
-    ).pack()
+    cmd_bytes = _utf8(cmd)
+    version_bytes = _utf8(app_info.current_version)
+    encoded_head = proto_encode(head)
+    guid_bytes = _guid_bytes(device_info.guid)
 
-    sso_packet = (PacketBuilder().write_bytes(sso_header, "u32").write_bytes(body, "u32")).pack()
+    sso_packet = bytearray(4)
+    sso_packet += _U32.pack(seq)
+    sso_packet += _U32.pack(app_info.sub_app_id)
+    sso_packet += _U32.pack(2052)  # locale id
+    sso_packet += _SSO_UNKNOWN_BYTES
+    sso_packet += _U32.pack(len(sig_info.tgt) + 4)
+    sso_packet += sig_info.tgt
+    sso_packet += _U32.pack(len(cmd_bytes) + 4)
+    sso_packet += cmd_bytes
+    sso_packet += _U32.pack(4)
+    sso_packet += _U32.pack(len(guid_bytes) + 4)
+    sso_packet += guid_bytes
+    sso_packet += _U32.pack(4)
+    sso_packet += _U16.pack(len(version_bytes) + 2)
+    sso_packet += version_bytes
+    sso_packet += _U32.pack(len(encoded_head) + 4)
+    sso_packet += encoded_head
+    sso_packet[:4] = _U32.pack(len(sso_packet))
+    sso_packet += _U32.pack(len(body) + 4)
+    sso_packet += body
 
-    encrypted = qqtea_encrypt(sso_packet, sig_info.d2_key)
+    encrypted = qqtea_encrypt(bytes(sso_packet), sig_info.d2_key)
+    uin_bytes = _uin_bytes(uin)
 
-    service = (
-        PacketBuilder()
-        .write_u32(12)
-        .write_u8(1 if sig_info.d2 else 2)
-        .write_bytes(sig_info.d2, "u32")
-        .write_u8(0)
-        .write_string(str(uin), "u32")
-        .write_bytes(encrypted)
-    ).pack()
+    service = bytearray()
+    service += _U32.pack(12)
+    service.append(1 if sig_info.d2 else 2)
+    service += _U32.pack(len(sig_info.d2) + 4)
+    service += sig_info.d2
+    service.append(0)
+    service += _U32.pack(len(uin_bytes) + 4)
+    service += uin_bytes
+    service += encrypted
 
-    return PacketBuilder().write_bytes(service, "u32").pack()
+    result = bytearray(_U32.pack(len(service) + 4))
+    result += service
+    return bytes(result)
 
 
 def decode_login_response_state(buf: bytes, sig: SigInfo) -> tuple[int, dict[int, bytes]]:

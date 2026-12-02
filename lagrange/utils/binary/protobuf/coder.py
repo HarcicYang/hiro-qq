@@ -1,4 +1,5 @@
-from typing import Union, TypeVar, TYPE_CHECKING, cast
+import struct
+from typing import Union, TypeVar
 from collections.abc import Mapping, Sequence
 from typing_extensions import Self
 from typing import TypeAlias
@@ -13,6 +14,8 @@ ProtoEncodable: TypeAlias = (
     int | float | bool | LengthDelimited | Sequence["ProtoEncodable"] | Mapping[int, "ProtoEncodable"]
 )
 TProtoEncodable = TypeVar("TProtoEncodable", bound="ProtoEncodable")
+_U32 = struct.Struct(">I")
+_U64 = struct.Struct(">Q")
 
 
 class ProtoDecoded:
@@ -34,18 +37,15 @@ class ProtoDecoded:
 
 class ProtoBuilder(Builder):
     def write_varint(self, v: int) -> Self:
-        if v >= 127:
-            buffer = bytearray()
+        buf = self._buffer
+        if 0 <= v < 128:
+            buf.append(v)
+            return self
 
-            while v > 127:
-                buffer.append((v & 127) | 128)
-                v >>= 7
-
-            buffer.append(v)
-            self.write_bytes(buffer)
-        else:
-            self.write_u8(v)
-
+        while v > 127:
+            buf.append((v & 127) | 128)
+            v >>= 7
+        buf.append(v)
         return self
 
     def write_length_delimited(self, v: LengthDelimited) -> Self:
@@ -62,15 +62,19 @@ class ProtoReader(Reader):
     def read_varint(self) -> int:
         value = 0
         count = 0
+        buf = self._buffer
+        pos = self._pos
 
         while True:
-            byte = self.read_u8()
+            byte = buf[pos]
+            pos += 1
             value |= (byte & 127) << (count * 7)
             count += 1
 
             if (byte & 128) <= 0:
                 break
 
+        self._pos = pos
         return value
 
     def read_length_delimited(self) -> bytes:
@@ -81,62 +85,57 @@ class ProtoReader(Reader):
         return data
 
 
-def _encode(builder: ProtoBuilder, tag: int, value: ProtoEncodable):
-    if value is None:
-        return
-
-    if isinstance(value, int):
-        wire_type = 0
-    elif isinstance(value, bool):
-        wire_type = 0
-    elif isinstance(value, float):
-        wire_type = 1
-    elif isinstance(value, (str, bytes, bytearray, dict)):
-        wire_type = 2
-    else:
-        raise Exception("Unsupported wire type in protobuf")
-
-    head = int(tag) << 3 | wire_type
-    builder.write_varint(head)
-
-    if wire_type == 0:
-        if isinstance(value, bool):
-            value = 1 if value else 0
-        if TYPE_CHECKING:
-            assert isinstance(value, int)
-        if value >= 0:
-            builder.write_varint(value)
-        else:
-            builder.write_varint(value & 0xFFFFFFFF)
-    elif wire_type == 1:
-        raise NotImplementedError
-    elif wire_type == 2:
-        if isinstance(value, dict):
-            value = proto_encode(value)
-        if TYPE_CHECKING:
-            value = cast(LengthDelimited, value)
-        builder.write_length_delimited(value)
-    else:
-        raise AssertionError
-
-
 def proto_decode(data: bytes, max_layer: int = -1) -> ProtoDecoded:
-    reader = ProtoReader(data)
+    buf = data
+    pos = 0
+    end = len(buf)
     proto: Proto = {}
 
-    while reader.remain > 0:
-        leaf = reader.read_varint()
+    while pos < end:
+        leaf = 0
+        shift = 0
+        while True:
+            byte = buf[pos]
+            pos += 1
+            leaf |= (byte & 127) << shift
+            if byte < 128:
+                break
+            shift += 7
+
         tag = leaf >> 3
-        wire_type = leaf & 0b111
+        wire_type = leaf & 7
 
         assert tag > 0, f"Invalid tag: {tag}"
 
         if wire_type == 0:
-            value = reader.read_varint()
+            value = 0
+            shift = 0
+            while True:
+                byte = buf[pos]
+                pos += 1
+                value |= (byte & 127) << shift
+                if byte < 128:
+                    break
+                shift += 7
         elif wire_type == 1:
-            value = reader.read_u64()
+            value = _U64.unpack_from(buf, pos)[0]
+            pos += 8
         elif wire_type == 2:
-            value = reader.read_length_delimited()
+            length = 0
+            shift = 0
+            while True:
+                byte = buf[pos]
+                pos += 1
+                length |= (byte & 127) << shift
+                if byte < 128:
+                    break
+                shift += 7
+
+            start = pos
+            pos += length
+            value = buf[start:pos]
+            if len(value) != length:
+                raise ValueError("length of data does not match")
 
             if max_layer != 0 and len(value) > 1:
                 try:  # serialize nested
@@ -144,33 +143,68 @@ def proto_decode(data: bytes, max_layer: int = -1) -> ProtoDecoded:
                 except Exception:
                     pass
         elif wire_type == 5:
-            value = reader.read_u32()
+            value = _U32.unpack_from(buf, pos)[0]
+            pos += 4
         else:
             raise AssertionError(wire_type)
 
-        proto_value = cast(ProtoEncodable, value)
         if tag in proto:  # repeated elem
             previous = proto[tag]
             if isinstance(previous, list):
-                previous.append(proto_value)
+                previous.append(value)
             else:
-                proto[tag] = [previous, proto_value]
+                proto[tag] = [previous, value]
         else:
-            proto[tag] = proto_value
+            proto[tag] = value
 
     return ProtoDecoded(proto)
 
 
 def proto_encode(proto: ProtoInput) -> bytes:
     builder = ProtoBuilder()
+    buf = builder._buffer
 
-    for tag in proto:
-        value = proto[tag]
-
+    for tag, value in proto.items():
         if isinstance(value, list):
-            for i in value:
-                _encode(builder, tag, cast(ProtoEncodable, i))
+            values = value
         else:
-            _encode(builder, tag, cast(ProtoEncodable, value))
+            values = (value,)
 
-    return bytes(builder.data)
+        for item in values:
+            if item is None:
+                continue
+
+            if isinstance(item, bool):
+                wire_type = 0
+            elif isinstance(item, int):
+                wire_type = 0
+            elif isinstance(item, float):
+                wire_type = 1
+            elif isinstance(item, (str, bytes, bytearray, dict)):
+                wire_type = 2
+            else:
+                raise Exception("Unsupported wire type in protobuf")
+
+            builder.write_varint(tag << 3 | wire_type)
+            if wire_type == 0:
+                if not isinstance(item, int):
+                    raise Exception("Unsupported wire type in protobuf")
+                number = item
+                builder.write_varint(number if number >= 0 else number & 0xFFFFFFFF)
+            elif wire_type == 1:
+                raise NotImplementedError
+            elif isinstance(item, dict):
+                encoded = proto_encode(item)
+                builder.write_varint(len(encoded))
+                buf.extend(encoded)
+            elif isinstance(item, str):
+                encoded = item.encode("utf-8")
+                builder.write_varint(len(encoded))
+                buf.extend(encoded)
+            elif isinstance(item, (bytes, bytearray)):
+                builder.write_varint(len(item))
+                buf.extend(item)
+            else:
+                raise Exception("Unsupported wire type in protobuf")
+
+    return bytes(buf)

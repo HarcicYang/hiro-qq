@@ -80,7 +80,7 @@ from lagrange.utils.httpcat import HttpCat
 from lagrange.utils.log import log
 from lagrange.utils.operator import timestamp
 
-from qrcode.main import QRCode
+from qrcode.main import QRCode  # type: ignore[untyped-import]
 
 from .base import BaseClient
 from .event import Events
@@ -224,7 +224,7 @@ class Client(BaseClient):
             (
                 await self.send_uni_packet(
                     f"OidbSvcTrpcTcp.0x{cmd:0>2x}_{sub_cmd}",
-                    OidbRequest(cmd=cmd, sub_cmd=sub_cmd, data=bytes(buf), reserved=reserved).encode(),
+                    OidbRequest(cmd=cmd, sub_cmd=sub_cmd, data=buf, reserved=reserved).encode(),
                     send_only=False,
                     msg_type=msg_type,
                 )
@@ -275,7 +275,7 @@ class Client(BaseClient):
                 file_size=file.file_size,
                 subcmd=1,
                 danger_evel=0,
-                expire_time=int(timestamp() + 7 * 24 * 3600),
+                expire_time=timestamp() + 7 * 24 * 3600,
                 pb_reserve=b"",
                 file_hash=file.file_hash,
             )
@@ -477,6 +477,7 @@ class Client(BaseClient):
         if frist_send.next:
             nextuin_cache.append(frist_send.next)
         for raw in frist_send.friend_list:
+            properties = None
             for j in raw.additional:
                 if j.type != 1:
                     continue
@@ -505,8 +506,12 @@ class Client(BaseClient):
                 ).data
             )
             for raw in next.friend_list:
+                properties = None
                 for j in raw.additional:
+                    if j.type != 1:
+                        continue
                     properties = propertys(j.layer1.properties)
+                    break
                 if properties is not None:
                     rsp.append(
                         BotFriend(
@@ -577,7 +582,7 @@ class Client(BaseClient):
             reserved=1,
         )
         if rsp.ret_code:
-            raise AssertionError(rsp.ret_code, str(rsp.err_msg))
+            raise AssertionError(rsp.ret_code, rsp.err_msg)
 
     async def invite_grp_member(self, grp_id: int, uids: list[str] | dict[str, int]) -> int:
         rsp = await self.send_oidb_svc(
@@ -586,7 +591,7 @@ class Client(BaseClient):
             PBGroupInviteRequest.build(grp_id, uids).encode(),
         )
         if rsp.ret_code:
-            raise AssertionError(rsp.ret_code, str(rsp.err_msg))
+            raise AssertionError(rsp.ret_code, rsp.err_msg)
         return PBGroupInviteResponse.decode(rsp.data).seq
 
     async def send_grp_reaction(self, grp_id: int, msg_seq: int, content: str | int, is_cancel=False) -> None:
@@ -598,7 +603,7 @@ class Client(BaseClient):
             PBSendGrpReactionReq.build(grp_id, msg_seq, content).encode(),
         )
         if rsp.ret_code:
-            raise AssertionError(rsp.ret_code, str(rsp.err_msg))
+            raise AssertionError(rsp.ret_code, rsp.err_msg)
 
     async def send_nudge(self, uin: int, grp_id: int = 0) -> int:
         """grp_id=0 when send to friend"""
@@ -858,19 +863,19 @@ class Client(BaseClient):
         )
         payload = gzip.decompress(rsp.result.payload)
         forward_payload = PbMultiMsgTransmit.decode(payload)
-        for item in forward_payload.items:
-            if item.file_name != "MultiMsg":
-                continue
-            for elem in item.buffer.msg:
-                rsp_grp = elem.response_head.rsp_grp
-                forward = elem.content_head.forward
-                nodes.append(
-                    ForwardNode(
-                        content=list(await parse_msg_new(self, elem)),
-                        sender_uin=elem.response_head.from_uin or 0,
-                        sender_nick=rsp_grp.sender_name if rsp_grp else "",
-                        sender_avatar_url=forward.avatar_url if forward else "",
-                        timestamp=elem.content_head.timestamp,
-                    )
-                )
+        elems = [elem for item in forward_payload.items if item.file_name == "MultiMsg" for elem in item.buffer.msg]
+        media_semaphore = asyncio.Semaphore(8)
+
+        async def build_node(elem: MsgPushBody) -> ForwardNode:
+            rsp_grp = elem.response_head.rsp_grp
+            forward = elem.content_head.forward
+            return ForwardNode(
+                content=list(await parse_msg_new(self, elem, media_semaphore=media_semaphore)),
+                sender_uin=elem.response_head.from_uin or 0,
+                sender_nick=rsp_grp.sender_name if rsp_grp else "",
+                sender_avatar_url=forward.avatar_url if forward else "",
+                timestamp=elem.content_head.timestamp,
+            )
+
+        nodes = list(await asyncio.gather(*(build_node(elem) for elem in elems)))
         return MulitMsg(messages=nodes, resid=res_id)

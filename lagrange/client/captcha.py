@@ -2,7 +2,7 @@ import asyncio
 import json
 from urllib import parse
 
-from qrcode.main import QRCode
+from qrcode.main import QRCode  # type: ignore[untyped-import]
 
 from lagrange.utils.httpcat import HttpCat
 from lagrange.utils.log import log

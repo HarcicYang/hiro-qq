@@ -33,16 +33,18 @@ class JPEGDecoder(BaseDecoder):
             if fio.read(1) != b"\xff":
                 raise ValueError("decoder fail")
             btype = fio.read(1)
-            data = fio.read(int.from_bytes(fio.read(2), "big") - 2)
+            segment_length = int.from_bytes(fio.read(2), "big") - 2
             if btype[0] in (192, 193, 194):  # C0-C2
+                data = fio.read(segment_length)
                 depth, height, width, _ = struct.unpack("!BHHB", data[:6])
                 return ImageInfo("jpg", width, height, depth)
+            fio.seek(segment_length, 1)
 
 
 class PNGDecoder(BaseDecoder):
     @classmethod
     def decode(cls, fio: BinaryIO) -> ImageInfo:
-        if fio.read(8).hex() != "89504e470d0a1a0a":
+        if fio.read(8) != b"\x89PNG\r\n\x1a\n":
             raise TypeError("not a valid png file")
         while True:
             raw_head = fio.read(8)
@@ -52,7 +54,7 @@ class PNGDecoder(BaseDecoder):
                 raise ValueError("decoder fail")
             length, btype = struct.unpack("!I4s", raw_head)
             data = fio.read(length)
-            if binascii.crc32(raw_head[4:] + data) != int.from_bytes(fio.read(4), "big"):
+            if binascii.crc32(data, binascii.crc32(raw_head[4:])) != int.from_bytes(fio.read(4), "big"):
                 raise ValueError("CRC not match")
             if btype == b"IHDR":
                 width, height, depth, *_ = struct.unpack("!IIBBBBB", data)
@@ -86,7 +88,7 @@ def decode(f: BinaryIO) -> ImageInfo:
     try:
         if head[:-1] == b"\xff\xd8":
             return JPEGDecoder.decode(f)
-        elif head.hex() == "89504e":
+        elif head.startswith(b"\x89PN"):
             return PNGDecoder.decode(f)
         elif head == b"GIF":
             return GIFDecoder.decode(f)

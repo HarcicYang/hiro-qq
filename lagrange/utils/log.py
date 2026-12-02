@@ -1,10 +1,16 @@
 import inspect
 import logging
 import sys
-from typing import ClassVar, Protocol, cast
-from collections.abc import Callable
+from typing import Protocol, cast
 
 __all__ = ["log", "install_loguru"]
+
+
+def _level_number(level: str | int) -> int | None:
+    if isinstance(level, int):
+        return level
+    value = getattr(logging, level.upper(), None)
+    return value if isinstance(value, int) else None
 
 
 class Logger(Protocol):
@@ -24,6 +30,11 @@ class Logger(Protocol):
 
     def set_level(self, level: str | int): ...
 
+    @property
+    def is_debug(self) -> bool: ...
+
+    def is_enabled_for(self, level: str | int) -> bool: ...
+
 
 class LoggingLoggerProxy:
     def __init__(self, logger: logging.Logger):
@@ -37,40 +48,54 @@ class LoggingLoggerProxy:
         self.exception = logger.exception
         self.set_level = logger.setLevel
 
+    @property
+    def is_debug(self) -> bool:
+        return self._logger.isEnabledFor(logging.DEBUG)
+
+    def is_enabled_for(self, level: str | int) -> bool:
+        level_number = _level_number(level)
+        return self._logger.isEnabledFor(level_number) if level_number is not None else False
+
 
 class _Logger:
-    get_logger: ClassVar[Callable[["_Logger"], Logger]]
-
     def __init__(self, root, context: str | None = None):
         self._root = root
         self.context = context or root.name
+        self._logger: Logger = LoggingLoggerProxy(root)
+        self._levelno = root.getEffectiveLevel()
 
     def info(self, msg: str, *args, **kwargs):
-        _Logger.get_logger(self).info(msg, *args, **kwargs)
+        self._logger.info(msg, *args, **kwargs)
 
     def debug(self, msg: str, *args, **kwargs):
-        _Logger.get_logger(self).debug(msg, *args, **kwargs)
+        self._logger.debug(msg, *args, **kwargs)
 
     def success(self, msg: str, *args, **kwargs):
-        _Logger.get_logger(self).success(msg, *args, **kwargs)
+        self._logger.success(msg, *args, **kwargs)
 
     def warning(self, msg: str, *args, **kwargs):
-        _Logger.get_logger(self).warning(msg, *args, **kwargs)
+        self._logger.warning(msg, *args, **kwargs)
 
     def error(self, msg: str, *args, **kwargs):
-        _Logger.get_logger(self).error(msg, *args, **kwargs)
+        self._logger.error(msg, *args, **kwargs)
 
     def critical(self, msg: str, *args, **kwargs):
-        _Logger.get_logger(self).critical(msg, *args, **kwargs)
+        self._logger.critical(msg, *args, **kwargs)
 
     def exception(self, msg: str, *args, **kwargs):
-        _Logger.get_logger(self).exception(msg, *args, **kwargs)
+        self._logger.exception(msg, *args, **kwargs)
 
     def set_level(self, level: str | int):
-        _Logger.get_logger(self).set_level(level)
+        self._logger.set_level(level)
+        self._levelno = self._root.getEffectiveLevel()
 
+    @property
+    def is_debug(self) -> bool:
+        return self._levelno <= logging.DEBUG
 
-_Logger.get_logger = lambda self: LoggingLoggerProxy(self._root)
+    def is_enabled_for(self, level: str | int) -> bool:
+        level_number = _level_number(level)
+        return self._levelno <= level_number if level_number is not None else False
 
 
 class LoggerProvider:
@@ -162,7 +187,13 @@ def install_loguru():
             format="%(asctime)s | %(name)s[%(levelname)s]: %(message)s",
         )
         logger.configure(extra={"lagrange_log_level": level})
+        levelno = _level_number(level) or logging.INFO
+        for instance in log.loggers.values():
+            instance._levelno = levelno
 
     log.set_level = _config
 
-    _Logger.get_logger = lambda self: cast(Logger, logger.patch(lambda r: r.update(name=self.context)))
+    for instance in log.loggers.values():
+        context = instance.context
+        instance._logger = cast(Logger, logger.patch(lambda record, name=context: record.update(name=name)))
+        instance._levelno = logging.getLogger().level

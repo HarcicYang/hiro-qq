@@ -32,9 +32,19 @@ from lagrange.pb.highway.req import (
 if TYPE_CHECKING:
     from lagrange.utils.image.decoder import ImageInfo
 
+_C2C_PIC_RESERVED = tuple(
+    patch_pic_reserved(bytes.fromhex("0800180020004200500062009201009a0100a2010c080012001800200028003a00"), biz_type)
+    for biz_type in (0, 1)
+)
+_GRP_PIC_RESERVED = tuple(
+    patch_pic_reserved(bytes.fromhex("0800180020004a00500062009201009a0100aa010c080012001800200028003a00"), biz_type)
+    for biz_type in (0, 1)
+)
+_EMPTY_PIC_RESERVED = tuple(patch_pic_reserved(b"", biz_type) for biz_type in (0, 1))
+
 
 def encode_highway_head(
-    uin: int,
+    uin: int | str,
     seq: int,
     cmd: str,
     cmd_id: int,
@@ -49,9 +59,16 @@ def encode_highway_head(
     sub_app_id: int,
     timestamp: int,
     ext_info: bytes,
+    login_head: LoginSigHead | None = None,
 ) -> HighwayTransReqHead:
     return HighwayTransReqHead(
-        msg_head=DataHighwayHead(uin=str(uin), command=cmd, seq=seq, app_id=sub_app_id, command_id=cmd_id),
+        msg_head=DataHighwayHead(
+            uin=uin if isinstance(uin, str) else str(uin),
+            command=cmd,
+            seq=seq,
+            app_id=sub_app_id,
+            command_id=cmd_id,
+        ),
         seg_head=SegHead(
             file_size=file_size,
             data_offset=file_offset,
@@ -62,7 +79,8 @@ def encode_highway_head(
         ),
         req_ext_info=ext_info,
         timestamp=timestamp,
-        login_head=LoginSigHead(
+        login_head=login_head
+        or LoginSigHead(
             login_sig_type=8,
             login_sig=tgt,
             app_id=app_id,
@@ -88,19 +106,15 @@ def encode_upload_img_req(
     fn = f"{md5.hex().upper()}.{info.name or 'jpg'}"
     c2c_info = None
     grp_info = None
-    c2c_pb = b""
-    grp_pb = b""
     if grp_id:
         scene_type = 2
         grp_info = GroupInfo(grp_id=grp_id)
-        grp_pb = bytes.fromhex("0800180020004a00500062009201009a0100aa010c080012001800200028003a00")
     else:
         scene_type = 1
         c2c_info = C2CUserInfo(uid=uid)
-        c2c_pb = bytes.fromhex("0800180020004200500062009201009a0100a2010c080012001800200028003a00")
 
-    c2c_pb = patch_pic_reserved(c2c_pb, biz_type)
-    grp_pb = patch_pic_reserved(grp_pb, biz_type)
+    c2c_pb = _C2C_PIC_RESERVED[biz_type] if scene_type == 1 else _EMPTY_PIC_RESERVED[biz_type]
+    grp_pb = _GRP_PIC_RESERVED[biz_type] if scene_type == 2 else _EMPTY_PIC_RESERVED[biz_type]
 
     return NTV2RichMediaReq(
         req_head=MultiMediaReqHead(

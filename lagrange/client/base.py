@@ -405,7 +405,7 @@ class BaseClient:
                 tlv.t553(attach),
             ],
         )
-        return self._handle_android_state(state, tlvs)
+        return await self._handle_android_state(state, tlvs)
 
     async def _android_energy(self, data: str) -> bytes:
         get_energy = getattr(self._sign_provider, "get_energy", None)
@@ -425,7 +425,7 @@ class BaseClient:
         )
         return decode_login_response_state(packet.data, self._sig)
 
-    def _handle_android_state(self, state: int, tlvs: dict[int, bytes]) -> LoginErrorCode:
+    async def _handle_android_state(self, state: int, tlvs: dict[int, bytes]) -> LoginErrorCode:
         if state == 0:
             return LoginErrorCode.success
 
@@ -434,7 +434,7 @@ class BaseClient:
         if 0x174 in tlvs:
             self._android_login_tlvs[0x174] = tlvs[0x174]
         if 0x546 in tlvs:
-            self._android_tlv547 = generate_tlv547(tlvs[0x546])
+            self._android_tlv547 = await asyncio.to_thread(generate_tlv547, tlvs[0x546])
 
         if state == 2:
             self._android_captcha_url = tlvs.get(0x192, b"").decode(errors="ignore")
@@ -480,7 +480,7 @@ class BaseClient:
         tlvs.append(AndroidTlvBuilder.t553(await self._android_attach("810_2")))
 
         state, rsp = await self._android_send(0x02, tlvs)
-        return self._handle_android_state(state, rsp)
+        return await self._handle_android_state(state, rsp)
 
     async def fetch_android_sms_code(self) -> LoginErrorCode:
         tlvs = [
@@ -490,7 +490,7 @@ class BaseClient:
             AndroidTlvBuilder.t553(await self._android_attach("810_8")),
         ]
         state, rsp = await self._android_send(0x08, tlvs)
-        return self._handle_android_state(state, rsp)
+        return await self._handle_android_state(state, rsp)
 
     async def submit_android_sms_code(self, code: str) -> LoginErrorCode:
         tlvs = [
@@ -502,7 +502,7 @@ class BaseClient:
             AndroidTlvBuilder.t553(await self._android_attach("810_7")),
         ]
         state, rsp = await self._android_send(0x07, tlvs)
-        return self._handle_android_state(state, rsp)
+        return await self._handle_android_state(state, rsp)
 
     async def token_login(self, token: bytes) -> LoginErrorCode:
         packet = await self.send_uni_packet(

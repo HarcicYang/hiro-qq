@@ -39,7 +39,6 @@ from lagrange.pb.message.rich_text.elems import (
 )
 from lagrange.pb.message.rich_text.elems import Text as PBText
 from lagrange.pb.highway.comm import PicExtInfo, patch_pic_reserved
-from lagrange.utils.binary.protobuf import proto_decode
 
 from .elems import (
     At,
@@ -185,7 +184,7 @@ async def build_message(
                         Elems(
                             common_elem=CommonElem(
                                 service_type=48,
-                                pb_elem=proto_decode(msg.msg_info.encode(), 0).proto,
+                                pb_elem=msg.msg_info.to_raw_dict(),
                                 bus_type=msg.bus_type,
                             )
                         )
@@ -222,7 +221,7 @@ async def build_message(
                     Elems(
                         common_elem=CommonElem(
                             service_type=48,
-                            pb_elem=proto_decode(msg.msg_info.encode(), 0).proto,
+                            pb_elem=msg.msg_info.to_raw_dict(),
                             bus_type=21 if to_scene == 2 else 11,
                         )
                     )

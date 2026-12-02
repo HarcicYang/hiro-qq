@@ -172,7 +172,8 @@ class ClientNetwork(Connection):
         packet = parse_sso_frame(sso_body, enc_flag == 2)
 
         if packet.seq > 0:  # uni rsp
-            log.network.debug(f"{packet.seq}({packet.ret_code})-> {packet.cmd or packet.extra}")
+            if log.network.is_debug:
+                log.network.debug(f"{packet.seq}({packet.ret_code})-> {packet.cmd or packet.extra}")
             if packet.ret_code != 0 and packet.seq in self._wait_fut_map:
                 return self._wait_fut_map[packet.seq].set_exception(AssertionError(packet.ret_code, packet.extra))
             elif packet.ret_code != 0:
@@ -185,5 +186,6 @@ class ClientNetwork(Connection):
         elif packet.seq == 0:
             raise AssertionError(packet.ret_code, packet.extra)
         else:  # server pushed
-            log.network.debug(f"{packet.seq}({packet.ret_code})<- {packet.cmd or packet.extra}")
+            if log.network.is_debug:
+                log.network.debug(f"{packet.seq}({packet.ret_code})<- {packet.cmd or packet.extra}")
             await self._push_store.put(packet)

@@ -25,7 +25,10 @@ def _decode(f: BinaryIO, *, _f=False) -> AudioInfo:
         buf += f.read(5)
 
     if buf == b"#!AMR\n":
-        size = len(f.read())
+        pos = f.tell()
+        f.seek(0, 2)
+        size = f.tell() - pos
+        f.seek(pos)
         return AudioInfo(AudioType.amr, size / 1607.0)
     elif buf == b"#!SILK":
         ver = f.read(3)

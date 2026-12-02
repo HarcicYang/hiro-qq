@@ -1,5 +1,6 @@
+import asyncio
 import json
-from xml.dom import minidom
+import xml.etree.ElementTree as ET
 import zlib
 from typing import TYPE_CHECKING, cast, Literal
 from collections.abc import Sequence
@@ -97,11 +98,10 @@ def _is_nt_image(raw: Elems | None) -> bool:
 def _prefer_nt_images(content: list[Elems]) -> list[Elems]:
     if not content:
         return content
-    empty = Elems()
     preferred: list[Elems] = []
     for index, raw in enumerate(content):
         if _is_legacy_image(raw):
-            following = next((item for item in content[index + 1 :] if item and item != empty), None)
+            following = content[index + 1] if index + 1 < len(content) else None
             if _is_nt_image(following):
                 continue
         preferred.append(raw)
@@ -109,7 +109,12 @@ def _prefer_nt_images(content: list[Elems]) -> list[Elems]:
 
 
 async def parse_msg_new(
-    client: "Client", pkg: MsgPushBody, fri_id: str | None = None, grp_id: int | None = None
+    client: "Client",
+    pkg: MsgPushBody,
+    fri_id: str | None = None,
+    grp_id: int | None = None,
+    *,
+    media_semaphore: asyncio.Semaphore | None = None,
 ) -> Sequence[Element]:
     message = pkg.message
     if message is None:
@@ -157,11 +162,19 @@ async def parse_msg_new(
             )
         ]
     el: list[Elems] = _prefer_nt_images(rich.content)
-    msg_chain: list[Element] = []
+    msg_chain: list[Element | asyncio.Task[Element]] = []
+    media_semaphore = media_semaphore or asyncio.Semaphore(8)
+
+    async def resolve_chain() -> list[Element]:
+        result: list[Element] = []
+        for item in msg_chain:
+            result.append(await item if isinstance(item, asyncio.Task) else item)
+        return result
+
     ignore_next = False
     skip_common_image = False
     for raw in el:
-        if not raw or raw == Elems():
+        if raw is None:
             continue
         elif raw.elem_flags2 or raw.extra_info:
             # unused flags
@@ -288,11 +301,16 @@ async def parse_msg_new(
                     rsp_grp = pkg.response_head.rsp_grp
                     if rsp_grp is None:
                         raise ValueError("group response info is missing")
-                    url = await client.fetch_video_url(index, gid=rsp_grp.gid)
+                    gid = rsp_grp.gid
+                    video_uid = ""
                 else:
-                    url = await client.fetch_video_url(index, uid=client.uid)
-                msg_chain.append(
-                    elems.Video(
+                    gid = 0
+                    video_uid = client.uid
+
+                async def load_video(index=index, info=info, gid=gid, video_uid=video_uid) -> elems.Video:
+                    async with media_semaphore:
+                        url = await client.fetch_video_url(index, uid=video_uid, gid=gid)
+                    return elems.Video(
                         name=info.name,
                         size=info.size,
                         id=0,
@@ -304,7 +322,8 @@ async def parse_msg_new(
                         url=url,
                         qmsg=None,
                     )
-                )
+
+                msg_chain.append(asyncio.create_task(load_video()))
             if common.bus_type in [10, 20]:  # 10: friend, 20: group
                 extra = MsgInfo.decode(proto_encode(raw.common_elem.pb_elem))
                 index = extra.body[0].index
@@ -317,15 +336,25 @@ async def parse_msg_new(
                     gid = rsp_grp.gid
                 else:
                     gid = 0
-                url = await client.fetch_image_url(
-                    bus_type=cast(Literal[10, 20], common.bus_type),
-                    node=index,
-                    uid=uid,
-                    gid=gid,
-                )
                 pic = extra.biz_info.pic
-                msg_chain.append(
-                    elems.Image(
+
+                async def load_image(
+                    index=index,
+                    info=info,
+                    pic=pic,
+                    gid=gid,
+                    uid=uid,
+                    extra=extra,
+                    bus_type=common.bus_type,
+                ) -> elems.Image:
+                    async with media_semaphore:
+                        url = await client.fetch_image_url(
+                            bus_type=cast(Literal[10, 20], bus_type),
+                            node=index,
+                            uid=uid,
+                            gid=gid,
+                        )
+                    return elems.Image(
                         name=info.name,
                         size=info.size,
                         id=0,
@@ -337,9 +366,10 @@ async def parse_msg_new(
                         is_emoji=bool(pic and (pic.biz_type or 0) == 1),
                         qmsg=None,
                         msg_info=extra,
-                        bus_type=common.bus_type,
+                        bus_type=bus_type,
                     )
-                )
+
+                msg_chain.append(asyncio.create_task(load_image()))
         elif raw.trans_elem:
             elem_type, trans = raw.trans_elem.elem_type, raw.trans_elem.elem_value
             if elem_type == 24:
@@ -355,8 +385,14 @@ async def parse_msg_new(
                 )
                 if grp_id is None:
                     raise ValueError("group id is missing")
-                f.file_url = await client.fetch_grp_file_url(grp_id, file_extra.inner.info.file_id)
-                msg_chain.append(f)
+                file_id = file_extra.inner.info.file_id
+
+                async def load_group_file(group_file=f, grp_id=grp_id, file_id=file_id) -> elems.File:
+                    async with media_semaphore:
+                        group_file.file_url = await client.fetch_grp_file_url(grp_id, file_id)
+                    return group_file
+
+                msg_chain.append(asyncio.create_task(load_group_file()))
         elif raw.rich_msg:
             service = raw.rich_msg
             if service.template:
@@ -368,13 +404,16 @@ async def parse_msg_new(
                     content = jr[1:]
                 if sid == 35:
                     # msg_chain.append(elems.MultiMsg(res_id=service))
-                    root: minidom.Document = minidom.parseString(content)
-                    msg_elem: minidom.Element = root.getElementsByTagName("msg")[0]
+                    root = ET.fromstring(content)
+                    msg_elem = root if root.tag == "msg" else root.find(".//msg")
+                    if msg_elem is None:
+                        raise IndexError("msg element not found")
+                    await resolve_chain()
                     return [
                         elems.MulitMsg(
                             messages=[],
-                            resid=msg_elem.getAttribute("m_resid"),
-                            file_name=msg_elem.getAttribute("m_fileName"),
+                            resid=msg_elem.get("m_resid", ""),
+                            file_name=msg_elem.get("m_fileName", ""),
                         )
                     ]
                 else:
@@ -453,7 +492,7 @@ async def parse_msg_new(
         else:
             pass
             # print("unknown msg", raw)
-    return msg_chain
+    return await resolve_chain()
 
 
 async def parse_friend_msg(client: "Client", pkg: MsgPushBody) -> FriendMessage:
