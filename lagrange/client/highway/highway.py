@@ -1,5 +1,4 @@
 import asyncio
-import time
 from hashlib import md5
 from io import BytesIO
 from typing import TYPE_CHECKING, BinaryIO
@@ -18,7 +17,6 @@ from lagrange.pb.highway.file_ext import (
     FileUploadEntry,
     FileUploadExt,
 )
-from lagrange.pb.highway.head import LoginSigHead
 from lagrange.pb.highway.httpconn import HttpConn0x6ffReq, HttpConn0x6ffRsp
 from lagrange.pb.highway.rsp import DownloadRsp, NTV2RichMediaResp
 from lagrange.pb.message.rich_text.elems import VideoFile
@@ -52,8 +50,8 @@ from .encoders import (
     encode_video_upload_req,
 )
 from .flash_transfer import FlashTransferContext
-from .frame import read_frame_bytes, write_frame
-from .utils import async_calc_file_hash_and_length, timeit
+from .frame import read_frame, write_frame
+from .utils import calc_file_hash_and_length, timeit
 from .video import probe_video
 
 if TYPE_CHECKING:
@@ -70,9 +68,6 @@ class HighWaySession:
         self._session_addr_list: list[tuple[str, int]] = []
         self._sequence = 0
         self._flash_transfer = FlashTransferContext(self.logger)
-        self._optimum_addrs: tuple[tuple[str, int], ...] | None = None
-        self._optimum_addrs_source: tuple[tuple[str, int], ...] | None = None
-        self._optimum_addrs_expire = 0.0
 
     def _next_sequence(self) -> int:
         self._sequence = 0 if self._sequence >= 100000 else self._sequence + 1
@@ -118,25 +113,14 @@ class HighWaySession:
         addrs: list[tuple[str, int]] | None = None,
         bs=65535,
         data_app_id: int | None = None,
-        file_md5: bytes | None = None,
-        file_size: int | None = None,
     ) -> bytes | None:
         if not addrs:
             addrs = self._session_addr_list
         if self._use_optimum and len(addrs) > 1:
-            source = tuple(addrs)
-            if (
-                self._optimum_addrs is None
-                or self._optimum_addrs_source != source
-                or time.monotonic() >= self._optimum_addrs_expire
-            ):
-                servers = await sort_servers_by_latency(addrs)
-                if not servers:
-                    raise ConnectionError("cannot upload, all server failure")
-                self._optimum_addrs = tuple((host, port) for _, host, port in servers)
-                self._optimum_addrs_source = source
-                self._optimum_addrs_expire = time.monotonic() + 300
-            addrs = list(self._optimum_addrs)
+            servers = await sort_servers_by_latency(addrs)
+            if not servers:
+                raise ConnectionError("cannot upload, all server failure")
+            addrs = [(host, port) for _, host, port in servers]
             self.logger.info(f"using optimum upload server {addrs[0][0]}:{addrs[0][1]}")
         for addr in addrs:
             try:
@@ -150,15 +134,12 @@ class HighWaySession:
                         ext,
                         block_size=bs,
                         data_app_id=data_app_id,
-                        file_md5=file_md5,
-                        file_size=file_size,
                     )
                 )
                 self.logger.info("upload complete, use %.2fms" % (sec * 1000))
                 return data
             except asyncio.TimeoutError:
                 self.logger.error(f"server {addr[0]}:{addr[1]} timeout")
-                self._optimum_addrs_expire = 0
                 continue
             finally:
                 for f in files:
@@ -177,23 +158,12 @@ class HighWaySession:
         *,
         block_size=65535,
         data_app_id: int | None = None,
-        file_md5: bytes | None = None,
-        file_size: int | None = None,
     ) -> bytes | None:
-        if file_md5 is None or file_size is None:
-            fmd5, _, fl = await async_calc_file_hash_and_length(*files)
-        else:
-            fmd5, fl = file_md5, file_size
+        fmd5, _, fl = calc_file_hash_and_length(*files)
+        bc = 0
         total_transfer = 0
         response_ext = ext
         current_file = files.pop(0)
-        uin_str = str(self._client.uin)
-        target_path = f"/cgi-bin/httpconn?htcmd=0x6FF0087&uin={uin_str}"
-        login_head = LoginSigHead(
-            login_sig_type=8,
-            login_sig=self._client._sig.tgt,
-            app_id=self._client.app_info.app_id,
-        )
         async with HttpCat(
             *addr,
             headers={
@@ -210,7 +180,7 @@ class HighWaySession:
                     continue
 
                 head = encode_highway_head(
-                    uin=uin_str,
+                    uin=self._client.uin,
                     seq=self._next_sequence(),
                     cmd=cmd,
                     cmd_id=cmd_id,
@@ -225,18 +195,17 @@ class HighWaySession:
                     sub_app_id=data_app_id if data_app_id is not None else self._client.app_info.app_id,
                     timestamp=0,
                     ext_info=ext or b"",
-                    login_head=login_head,
                 ).encode()
 
                 session.header["Connection"] = "close" if total_transfer + len(bl) >= fl else "keep-alive"
                 rsp_http = await session.send_request(
                     "POST",
-                    target_path,
+                    f"/cgi-bin/httpconn?htcmd=0x6FF0087&uin={self._client.uin}",
                     write_frame(head, bl),
                 )
                 total_transfer += len(bl)
 
-                resp, data = read_frame_bytes(rsp_http.decompressed_body)
+                resp, data = read_frame(BytesIO(rsp_http.decompressed_body))
                 if resp.err_code:
                     raise ConnectionError(resp.err_code, "upload error", resp)
                 elif resp and ext:
@@ -245,6 +214,8 @@ class HighWaySession:
                     if resp.seg_head:
                         if resp.seg_head.ticket:
                             self._session_key = resp.seg_head.ticket
+
+                bc += 1
 
     async def upload_avatar(self, image: BinaryIO):
         if not self._session_addr_list:
@@ -266,7 +237,7 @@ class HighWaySession:
         biz_type = 1 if biz_type == 1 else 0
         if summary is None:
             summary = "[动画表情]" if biz_type == 1 else "[图片]"
-        fmd5, fsha1, fl = await async_calc_file_hash_and_length(file)
+        fmd5, fsha1, fl = calc_file_hash_and_length(file)
         info = decoder_img.decode(file)
         self.logger.debug(f"image type: {info.pic_type.name}({info.width}*{info.height})")
 
@@ -315,8 +286,6 @@ class HighWaySession:
                 ext=ext,
                 addrs=self._session_addr_list,
                 bs=1048576,
-                file_md5=fmd5,
-                file_size=fl,
             )
         w, h = info.width, info.height
         if gid:
@@ -374,7 +343,7 @@ class HighWaySession:
     async def upload_voice(self, file: BinaryIO, gid=0, uid="") -> Audio:
         if not self._session_addr_list:
             await self._get_bdh_session()
-        fmd5, fsha1, fl = await async_calc_file_hash_and_length(file)
+        fmd5, fsha1, fl = calc_file_hash_and_length(file)
         info = decoder_audio.decode(file)
         self.logger.debug(f"audio info: {info.type.name}-{info.time:.2f}s")
 
@@ -415,8 +384,6 @@ class HighWaySession:
                 ext=ext,
                 addrs=self._session_addr_list,
                 bs=1048576,
-                file_md5=fmd5,
-                file_size=fl,
             )
 
         compat = proto_decode(ret.upload.compat_qmsg, 0).into(4, bytes)
@@ -472,13 +439,11 @@ class HighWaySession:
     async def upload_video(self, file: BinaryIO, gid=0, uid="", thumb: BinaryIO | None = None) -> Video:
         if not self._session_addr_list:
             await self._get_bdh_session()
-        video_info = await asyncio.to_thread(probe_video, file)
+        video_info = probe_video(file)
         if thumb is None:
             thumb = BytesIO(video_info.thumbnail)
-        (fmd5, fsha1, fl), (tmd5, tsha1, tl) = await asyncio.gather(
-            async_calc_file_hash_and_length(file),
-            async_calc_file_hash_and_length(thumb),
-        )
+        fmd5, fsha1, fl = calc_file_hash_and_length(file)
+        tmd5, tsha1, tl = calc_file_hash_and_length(thumb)
         self.logger.debug(f"video info: {fl}B, thumb: {tl}B")
 
         ret = NTV2RichMediaResp.decode(
@@ -545,8 +510,6 @@ class HighWaySession:
                     ext=ext,
                     addrs=self._session_addr_list,
                     bs=1048576,
-                    file_md5=tmd5,
-                    file_size=tl,
                 )
 
         compat = VideoFile.decode(ret.upload.compat_qmsg) if ret.upload.compat_qmsg else None
@@ -587,7 +550,7 @@ class HighWaySession:
             import os
 
             file_name = os.path.basename(file_name)
-        fmd5, fsha1, fl = await async_calc_file_hash_and_length(file)
+        fmd5, fsha1, fl = calc_file_hash_and_length(file)
         file.seek(0)
         md5_10m = md5(file.read(min(fl, 10 * 1024 * 1024))).digest()
         file.seek(0)
@@ -627,8 +590,6 @@ class HighWaySession:
                 ticket=session_sig,
                 ext=ext,
                 addrs=self._session_addr_list,
-                file_md5=fmd5,
-                file_size=fl,
             )
 
         return File(
@@ -651,7 +612,7 @@ class HighWaySession:
             import os
 
             file_name = os.path.basename(file_name)
-        fmd5, fsha1, fl = await async_calc_file_hash_and_length(file)
+        fmd5, fsha1, fl = calc_file_hash_and_length(file)
         file.seek(0)
 
         req = D6Req(
@@ -702,8 +663,6 @@ class HighWaySession:
                 ticket=session_sig,
                 ext=ext,
                 addrs=self._session_addr_list,
-                file_md5=fmd5,
-                file_size=fl,
             )
 
         return File(

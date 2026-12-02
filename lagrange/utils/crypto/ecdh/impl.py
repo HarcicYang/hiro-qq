@@ -1,5 +1,3 @@
-from collections.abc import Callable, Iterator
-
 from .curve import CURVE
 from .ecdh import ECDHProvider
 
@@ -47,44 +45,6 @@ class ECDHSecp(BaseECDH):  # login and others
         self._compress_key = True
 
 
-class _LazyECDHMapping:
-    def __init__(self) -> None:
-        self._factories: dict[str, Callable[[], BaseECDH]] = {
-            "secp192k1": ECDHSecp,
-            "prime256v1": ECDHPrime,
-        }
-        self._instances: dict[str, BaseECDH] = {}
-
-    def __getitem__(self, key: str) -> BaseECDH:
-        try:
-            return self._instances[key]
-        except KeyError:
-            instance = self._factories[key]()
-            self._instances[key] = instance
-            return instance
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._factories)
-
-    def __len__(self) -> int:
-        return len(self._factories)
-
-    def __contains__(self, key: object) -> bool:
-        return key in self._factories
-
-    def keys(self):
-        return self._factories.keys()
-
-    def values(self):
-        return [self[key] for key in self._factories]
-
-    def items(self):
-        return [(key, self[key]) for key in self._factories]
-
-    def get(self, key: str, default=None):
-        return self[key] if key in self._factories else default
-
-
-ecdh = _LazyECDHMapping()
+ecdh = {"secp192k1": ECDHSecp(), "prime256v1": ECDHPrime()}
 
 __all__ = ["ecdh"]

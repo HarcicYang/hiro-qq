@@ -1,4 +1,3 @@
-import asyncio
 from hashlib import sha1
 
 from rehashes import PySha1  # type: ignore
@@ -39,47 +38,41 @@ class FlashTransferContext:
         return states
 
     async def upload(self, file, size: int, ukey: str, app_id: int) -> None:
+        states = self._sha1_state(file, size)
         try:
-            states = await asyncio.to_thread(self._sha1_state, file, size)
             offset = 0
-            async with HttpCat(
-                "multimedia.qfile.qq.com",
-                443,
-                ssl=True,
-                headers={
-                    "Accept": "*/*",
-                    "Accept-Encoding": "gzip",
-                    "Content-Type": "application/octet-stream",
-                },
-            ) as session:
-                while offset < size:
-                    block = file.read(min(BLOCK_SIZE, size - offset))
-                    if not block:
-                        raise ValueError("unexpected end of file")
-                    request = FlashTransferUploadReq(
-                        app_id=app_id,
-                        field3=2,
-                        body=FlashTransferUploadBody(
-                            ukey=ukey,
-                            start=offset,
-                            end=offset + len(block) - 1,
-                            sha1=sha1(block).digest(),
-                            sha1_state=FlashTransferSha1State(state=states),
-                            body=block,
-                        ),
-                    ).encode()
-                    response = await session.send_request(
-                        "POST",
-                        "/sliceupload",
-                        body=request,
-                    )
-                    if not 200 <= response.code < 300:
-                        raise ConnectionError(response.code, response.body)
-                    result = FlashTransferUploadResp.decode(response.decompressed_body)
-                    if result.status != "success":
-                        raise ConnectionError(result.status)
-                    offset += len(block)
-                    if self._logger.is_debug:
-                        self._logger.debug(f"FlashTransfer upload: {offset * 100 // size}%")
+            while offset < size:
+                block = file.read(min(BLOCK_SIZE, size - offset))
+                if not block:
+                    raise ValueError("unexpected end of file")
+                request = FlashTransferUploadReq(
+                    app_id=app_id,
+                    field3=2,
+                    body=FlashTransferUploadBody(
+                        ukey=ukey,
+                        start=offset,
+                        end=offset + len(block) - 1,
+                        sha1=sha1(block).digest(),
+                        sha1_state=FlashTransferSha1State(state=states),
+                        body=block,
+                    ),
+                ).encode()
+                response = await HttpCat.request(
+                    "POST",
+                    "https://multimedia.qfile.qq.com/sliceupload",
+                    body=request,
+                    header={
+                        "Accept": "*/*",
+                        "Accept-Encoding": "gzip",
+                        "Content-Type": "application/octet-stream",
+                    },
+                )
+                if not 200 <= response.code < 300:
+                    raise ConnectionError(response.code, response.body)
+                result = FlashTransferUploadResp.decode(response.decompressed_body)
+                if result.status != "success":
+                    raise ConnectionError(result.status)
+                offset += len(block)
+                self._logger.debug(f"FlashTransfer upload: {offset * 100 // size}%")
         finally:
             file.seek(0)

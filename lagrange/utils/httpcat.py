@@ -57,16 +57,18 @@ class HttpCat:
         self.cookie: dict[str, str] = cookies or {}
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
-        self._stop_flag = False
+        self._stop_flag = True
         self._timeout = timeout
-        self._lock: asyncio.Lock | None = None
         self.header["Connection"] = "keep-alive"
 
     @classmethod
-    def _encode_header(cls, method: str, path: str, header: dict[str, str], *, protocol="HTTP/1.1") -> bytes:
-        lines = [f"{method.upper()} {path} {protocol}"]
-        lines.extend(f"{key}: {value}" for key, value in header.items())
-        return ("\r\n".join(lines) + "\r\n\r\n").encode()
+    def _encode_header(cls, method: str, path: str, header: dict[str, str], *, protocol="HTTP/1.1") -> bytearray:
+        ret = bytearray()
+        ret += f"{method.upper()} {path} {protocol}\r\n".encode()
+        for k, v in header.items():
+            ret += f"{k}: {v}\r\n".encode()
+        ret += b"\r\n"
+        return ret
 
     @staticmethod
     async def _read_line(reader: asyncio.StreamReader) -> str:
@@ -98,13 +100,11 @@ class HttpCat:
             while True:
                 len_hex = await cls._read_line(reader)
                 if len_hex:
-                    length = int(len_hex.split(";", 1)[0], 16)
+                    length = int(len_hex, 16)
                     if length:
                         bs += await reader.readexactly(length)
                         await cls._read_line(reader)  # CRLF that ends the chunk
                     else:
-                        while await cls._read_line(reader):
-                            pass
                         break
                 else:
                     if header.get("Connection") == "close":  # cloudflare?
@@ -118,27 +118,23 @@ class HttpCat:
 
     @classmethod
     async def _parse_response(cls, reader: asyncio.StreamReader) -> HttpResponse:
-        try:
-            raw_head = await reader.readuntil(b"\r\n\r\n")
-        except asyncio.IncompleteReadError as exc:
-            raise ConnectionResetError("Connection reset before response header") from exc
-        if not raw_head:
+        stat = await cls._read_line(reader)
+        if not stat:
             raise ConnectionResetError
-
-        lines = raw_head[:-4].split(b"\r\n")
-        _, code, status = lines[0].decode().split(" ", 2)
+        _, code, status = stat.split(" ", 2)
         header = {}
         cookies = {}
-        for line in lines[1:]:
-            if line:
-                key, value = line.decode().split(":", 1)
-                key = key.strip().title()
-                value = value.strip()
-                if key == "Set-Cookie":
-                    name, value = value.split(";", 1)[0].split("=", 1)
+        while True:
+            head_block = await cls._read_line(reader)
+            if head_block:
+                k, v = head_block.split(": ")
+                if k.title() == "Set-Cookie":
+                    name, value = v[: v.find(";")].split("=", 1)
                     cookies[name] = value
                 else:
-                    header[key] = value
+                    header[k.title()] = v
+            else:
+                break
         return HttpResponse(int(code), status, header, await cls._read_all(header, reader), cookies)
 
     @classmethod
@@ -240,101 +236,50 @@ class HttpCat:
             return resp
 
     async def send_request(
-        self,
-        method: str,
-        path: str,
-        body=None,
-        follow_redirect=True,
-        conn_timeout=0,
-        max_redirect=10,
+        self, method: str, path: str, body=None, follow_redirect=True, conn_timeout=0
     ) -> HttpResponse:
         if self._stop_flag:
             raise AssertionError("connection stopped")
-        if self._lock is None:
-            self._lock = asyncio.Lock()
-        async with self._lock:
-            redirects = 0
-            while True:
-                resp: HttpResponse | None = None
-                for attempt in range(2):
-                    await self._ensure_connection(conn_timeout)
-                    reader, writer = self._reader, self._writer
-                    if reader is None or writer is None:
-                        raise ConnectionError("connection not established")
-                    try:
-                        resp = await self._request(
-                            self.host,
-                            reader,
-                            writer,
-                            method,
-                            path,
-                            self.header,
-                            body,
-                            self.cookie,
-                            True,
-                        )
-                        break
-                    except (ConnectionError, asyncio.IncompleteReadError, EOFError):
-                        await self._close_connection()
-                        if attempt:
-                            raise
-                if resp is None:
-                    raise ConnectionError("empty response")
-
-                _logger.debug(
-                    f"send_request({method})[{resp.code}]: "
-                    f"http{'s' if self.ssl else ''}://{self.host}:{self.port}{path}"
+        if not (self._reader and self._writer):
+            if conn_timeout:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(self.host, self.port, ssl=self.ssl),
+                    conn_timeout,
                 )
-                if resp.cookies:
-                    self.cookie.update(resp.cookies)
+            else:
+                reader, writer = await asyncio.open_connection(self.host, self.port, ssl=self.ssl)
+            self._reader = reader
+            self._writer = writer
+            _logger.debug(f"connected to {self.host}:{self.port}")
 
-                request_close = self.header.get("Connection", "").casefold() == "close"
-                response_close = resp.header.get("Connection", "").casefold() == "close"
-                has_boundary = "Content-Length" in resp.header or resp.header.get("Transfer-Encoding") == "chunked"
-                if request_close or response_close or not has_boundary:
-                    await self._close_connection()
-
-                if resp.code // 100 != 3 or not follow_redirect:
-                    return resp
-                if redirects >= max_redirect:
-                    raise RuntimeError("too many redirects")
-                redirects += 1
-                path = resp.header["Location"]
-
-    async def _ensure_connection(self, conn_timeout: int = 0) -> None:
-        if self._reader and self._writer and not self._writer.is_closing() and not self._reader.at_eof():
-            return
-        await self._close_connection()
-        if conn_timeout:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port, ssl=self.ssl),
-                conn_timeout,
-            )
+        resp = await self._request(
+            self.host,
+            self._reader,
+            self._writer,
+            method,
+            path,
+            self.header,
+            body,
+            self.cookie,
+            True,
+        )
+        _logger.debug(
+            f"send_request({method})[{resp.code}]: http{'s' if self.ssl else ''}://{self.host}:{self.port}{path}"
+        )
+        if resp.cookies:
+            self.cookie = resp.cookies
+        if resp.code // 100 == 3 and follow_redirect:
+            return await self.send_request(method, resp.header["Location"], body)
         else:
-            reader, writer = await asyncio.open_connection(self.host, self.port, ssl=self.ssl)
-        self._reader = reader
-        self._writer = writer
-        _logger.debug(f"connected to {self.host}:{self.port}")
-
-    async def _close_connection(self) -> None:
-        writer, reader = self._writer, self._reader
-        self._reader, self._writer = None, None
-        if writer:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except (ConnectionError, OSError):
-                pass
-        if reader:
-            reader.feed_eof()
-
-    async def close(self) -> None:
-        self._stop_flag = True
-        await self._close_connection()
+            return resp
 
     async def __aenter__(self):
         self._stop_flag = False
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        await self.close()
+        self._stop_flag = True
+        if self._reader and self._writer:
+            self._writer.close()
+            await self._writer.wait_closed()
+            self._reader, self._writer = None, None

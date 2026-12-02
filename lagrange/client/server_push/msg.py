@@ -241,9 +241,8 @@ async def _handle_friend_request(_: "Client", pkg: MsgPushBody) -> BaseEvent | N
             pb.notify.timestamp,
             pb.notify.source,
         )
-    if logger.is_debug:
-        logger.debug(f"unhandled friend request: {pkg}")
-        logger.debug(f"unhandled friend event / group file upload notice event: {pkg}")
+    logger.debug(f"unhandled friend request: {pkg}")
+    logger.debug(f"unhandled friend event / group file upload notice event: {pkg}")
     return None
 
 
@@ -268,8 +267,7 @@ async def _handle_friend_poke(_: "Client", pkg: MsgPushBody) -> BaseEvent | None
 
 @msg_push_router.on(0x210)
 async def _handle_unhandled_friend_event(_: "Client", pkg: MsgPushBody) -> None:
-    if logger.is_debug:
-        logger.debug(f"unhandled friend event / group file upload notice event: {pkg}")
+    logger.debug(f"unhandled friend event / group file upload notice event: {pkg}")
 
 
 @msg_push_router.on(0x2DC, 20)
@@ -413,9 +411,8 @@ async def _handle_ignored_group_event(_: "Client", __: MsgPushBody) -> None:
 
 @msg_push_router.on(0x2DC)
 async def _handle_unhandled_group_event(_: "Client", pkg: MsgPushBody) -> None:
-    if logger.is_debug:
-        payload = _payload(pkg)
-        logger.debug(f"unknown sub_type {pkg.content_head.sub_type}: {payload.hex() if payload else pkg}")
+    payload = _payload(pkg)
+    logger.debug(f"unknown sub_type {pkg.content_head.sub_type}: {payload.hex() if payload else pkg}")
 
 
 async def msg_push_handler(client: "Client", sso: SSOPacket) -> BaseEvent | None:

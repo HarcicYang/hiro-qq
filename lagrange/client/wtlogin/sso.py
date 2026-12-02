@@ -3,12 +3,9 @@ import zlib
 from dataclasses import dataclass, field
 from io import BytesIO
 
+from lagrange.utils.binary.reader import Reader
 from lagrange.utils.crypto.ecdh import ecdh
 from lagrange.utils.crypto.tea import qqtea_decrypt
-
-_U32 = struct.Struct(">I")
-_FRAME_HEAD = struct.Struct("!I2i")
-_ZERO_KEY_16 = bytes(16)
 
 
 @dataclass
@@ -37,49 +34,37 @@ def _decrypt_required(data: bytes, key: bytes, context: str) -> bytes:
 
 
 def parse_sso_header(raw: bytes, d2_key: bytes) -> tuple[int, str, bytes]:
-    flag = raw[4]
-    uin_length = _U32.unpack_from(raw, 6)[0]
-    uin_end = 10 + uin_length - 4
-    uin = raw[10:uin_end].decode()
-    payload = raw[uin_end:]
+    buf = BytesIO(raw)
+    # parse sso header
+    buf.read(4)
+    flag, _ = struct.unpack("!BB", buf.read(2))
+    uin = parse_lv(buf).decode()
 
     if flag == 0:  # no encrypted
-        dec = payload
+        dec = buf.read()
     elif flag == 1:  # enc with d2key
-        dec = _decrypt_required(payload, d2_key, "SSO body with d2 key")
+        dec = _decrypt_required(buf.read(), d2_key, "SSO body with d2 key")
     elif flag == 2:  # enc with \x00*16
-        dec = _decrypt_required(payload, _ZERO_KEY_16, "SSO body with zero key")
+        dec = _decrypt_required(buf.read(), bytes(16), "SSO body with zero key")
     else:
         raise TypeError(f"invalid encrypt flag: {flag}")
     return flag, uin, dec
 
 
 def parse_sso_frame(buffer: bytes, is_oicq_body=False) -> SSOPacket:
-    _, seq, ret_code = _FRAME_HEAD.unpack_from(buffer)
-    pos = _FRAME_HEAD.size
-    extra_length = _U32.unpack_from(buffer, pos)[0]
-    pos += 4
-    extra = buffer[pos : pos + extra_length - 4].decode("utf-8")
-    pos += extra_length - 4
-    cmd_length = _U32.unpack_from(buffer, pos)[0]
-    pos += 4
-    cmd = buffer[pos : pos + cmd_length - 4].decode("utf-8")
-    pos += cmd_length - 4
-    session_length = _U32.unpack_from(buffer, pos)[0]
-    pos += 4
-    session_id = buffer[pos : pos + session_length - 4]
-    pos += session_length - 4
+    reader = Reader(buffer)
+    head_len, seq, ret_code = reader.read_struct("!I2i")
+    extra = reader.read_string_with_length("u32")  # extra
+    cmd = reader.read_string_with_length("u32")
+    session_id = reader.read_bytes_with_length("u32")
 
     if ret_code != 0:
         return SSOPacket(seq=seq, ret_code=ret_code, session_id=session_id, extra=extra)
 
-    compress_type = _U32.unpack_from(buffer, pos)[0]
-    pos += 4
-    reserved_length = _U32.unpack_from(buffer, pos)[0]
-    pos += 4 + reserved_length
-    data_length = _U32.unpack_from(buffer, pos)[0]
-    pos += 4
-    data = buffer[pos : pos + data_length]
+    compress_type = reader.read_u32()
+    reader.read_bytes_with_length("u32", False)
+
+    data = reader.read_bytes_with_length("u32", False)
     if data:
         if compress_type == 0:
             pass
