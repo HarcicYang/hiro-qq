@@ -240,6 +240,7 @@ class HttpCat:
     ) -> HttpResponse:
         if self._stop_flag:
             raise AssertionError("connection stopped")
+        self.header["Host"] = f"{self.host}:{self.port}"
         if not (self._reader and self._writer):
             if conn_timeout:
                 reader, writer = await asyncio.wait_for(
