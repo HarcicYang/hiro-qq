@@ -91,11 +91,10 @@ from .highway import HighWaySession
 from .message.decoder import (
     ForwardContext,
     parse_friend_msg,
+    parse_forward_nodes,
     parse_grp_msg,
-    parse_msg_new,
-    split_forward_res_id,
 )
-from .message.elems import Audio, File, ForwardNode, Image, MulitMsg, Video
+from .message.elems import Audio, File, Image, MulitMsg, Video
 from .message.encoder import _get_mulitmsg_resid, build_message
 from .message.types import Element
 from .models import UserInfo, BotFriend
@@ -851,15 +850,13 @@ class Client(BaseClient):
 
     async def get_forward_msg(self, res_id: str, *, is_group=True) -> MulitMsg:
         """
-        res_id: MultiMsg resId, or "<outer>:<fileName>" for a nested forward
+        res_id: from MultiMsg
         """
-        nodes: list[ForwardNode] = []
-        outer_res_id, file_name = split_forward_res_id(res_id)
         rsp = RecvLongMsgRsp.decode(
             (
                 await self.send_uni_packet(
                     "trpc.group.long_msg_interface.MsgService.SsoRecvLongMsg",
-                    RecvLongMsgReq.build(self.uid, outer_res_id, msg_type=1 if is_group else 3).encode(),
+                    RecvLongMsgReq.build(self.uid, res_id, msg_type=1 if is_group else 3).encode(),
                 )
             ).data
         )
@@ -872,17 +869,5 @@ class Client(BaseClient):
         if "MultiMsg" not in items and forward_payload.messages:
             items["MultiMsg"] = forward_payload.messages
 
-        context = ForwardContext(outer_res_id, frozenset(items))
-        for elem in items.get(file_name, []):
-            rsp_grp = elem.response_head.rsp_grp
-            forward = elem.content_head.forward
-            nodes.append(
-                ForwardNode(
-                    content=list(await parse_msg_new(self, elem, forward_context=context)),
-                    sender_uin=elem.response_head.from_uin or 0,
-                    sender_nick=rsp_grp.sender_name if rsp_grp else "",
-                    sender_avatar_url=forward.avatar_url if forward else "",
-                    timestamp=elem.content_head.timestamp,
-                )
-            )
-        return MulitMsg(messages=nodes, resid=res_id, file_name=file_name)
+        context = ForwardContext(items)
+        return MulitMsg(messages=await parse_forward_nodes(self, context), resid=res_id)

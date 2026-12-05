@@ -1,5 +1,5 @@
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from xml.dom import minidom
 import zlib
 from typing import TYPE_CHECKING, cast, Literal
@@ -21,39 +21,14 @@ if TYPE_CHECKING:
     from lagrange.client.client import Client
 
 
-@dataclass(frozen=True)
+@dataclass
 class ForwardContext:
-    outer_res_id: str
-    available_file_names: frozenset[str]
+    messages_by_file: dict[str, list[MsgPushBody]]
+    cache: dict[str, list[elems.ForwardNode]] = field(default_factory=dict)
+    visiting: set[str] = field(default_factory=set)
 
 
-def split_forward_res_id(res_id: str) -> tuple[str, str]:
-    # Nested forwards have no resId of their own, so use "<outer>:<fileName>".
-    index = res_id.find(":")
-    if 0 < index < len(res_id) - 1:
-        return res_id[:index], res_id[index + 1 :]
-    return res_id, "MultiMsg"
-
-
-def _resolve_forward_res_id(
-    raw_res_id: str,
-    candidate_file_names: Sequence[str | None],
-    context: ForwardContext | None,
-) -> str | None:
-    if raw_res_id:
-        return raw_res_id
-    if context is None:
-        return None
-    for file_name in candidate_file_names:
-        if file_name and file_name in context.available_file_names:
-            return f"{context.outer_res_id}:{file_name}"
-    return None
-
-
-def _parse_multimsg_json(
-    content: bytes,
-    forward_context: ForwardContext | None = None,
-) -> elems.MulitMsg | None:
+def _parse_multimsg_json(content: bytes) -> elems.MulitMsg | None:
     try:
         data = json.loads(content)
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
@@ -91,14 +66,59 @@ def _parse_multimsg_json(
     if not isinstance(uniseq, str):
         uniseq = ""
 
-    raw_res_id = detail.get("resid")
-    if not isinstance(raw_res_id, str):
-        raw_res_id = ""
-
     file_name = extra_file_name or uniseq
-    resid = _resolve_forward_res_id(raw_res_id, (extra_file_name, uniseq), forward_context)
+    resid = detail.get("resid")
+    if not isinstance(resid, str) or not resid:
+        resid = None
 
     return elems.MulitMsg(messages=[], resid=resid, file_name=file_name)
+
+
+async def parse_forward_nodes(
+    client: "Client",
+    context: ForwardContext,
+    file_name: str = "MultiMsg",
+) -> list[elems.ForwardNode]:
+    if file_name in context.cache:
+        return context.cache[file_name]
+    if file_name in context.visiting:
+        return []
+
+    context.visiting.add(file_name)
+    nodes: list[elems.ForwardNode] = []
+    try:
+        for elem in context.messages_by_file.get(file_name, []):
+            rsp_grp = elem.response_head.rsp_grp
+            forward = elem.content_head.forward
+            nodes.append(
+                elems.ForwardNode(
+                    content=list(await parse_msg_new(client, elem, forward_context=context)),
+                    sender_uin=elem.response_head.from_uin or 0,
+                    sender_nick=rsp_grp.sender_name if rsp_grp else "",
+                    sender_avatar_url=forward.avatar_url if forward else "",
+                    timestamp=elem.content_head.timestamp,
+                )
+            )
+    finally:
+        context.visiting.remove(file_name)
+    context.cache[file_name] = nodes
+    return nodes
+
+
+async def _attach_nested_forward(
+    client: "Client",
+    forward: elems.MulitMsg,
+    context: ForwardContext | None,
+) -> None:
+    if context is None or forward.resid or not forward.file_name:
+        return
+    normalized = forward.file_name.removeprefix("MultiMsg_").casefold()
+    if not normalized:
+        return
+    for file_name in context.messages_by_file:
+        if file_name.removeprefix("MultiMsg_").casefold() == normalized:
+            forward.messages = await parse_forward_nodes(client, context, file_name)
+            return
 
 
 def parse_msg_info(pb: MsgPushBody) -> tuple[int, str, int, int, int]:
@@ -420,17 +440,13 @@ async def parse_msg_new(
                     root: minidom.Document = minidom.parseString(content)
                     msg_elem: minidom.Element = root.getElementsByTagName("msg")[0]
                     file_name = msg_elem.getAttribute("m_fileName")
-                    return [
-                        elems.MulitMsg(
-                            messages=[],
-                            resid=_resolve_forward_res_id(
-                                msg_elem.getAttribute("m_resid"),
-                                (file_name,),
-                                forward_context,
-                            ),
-                            file_name=file_name,
-                        )
-                    ]
+                    multi_msg = elems.MulitMsg(
+                        messages=[],
+                        resid=msg_elem.getAttribute("m_resid") or None,
+                        file_name=file_name,
+                    )
+                    await _attach_nested_forward(client, multi_msg, forward_context)
+                    return [multi_msg]
                 else:
                     msg_chain.append(elems.Service(id=sid, raw=content))
             ignore_next = True
@@ -462,7 +478,8 @@ async def parse_msg_new(
             else:
                 content = service[1:]
 
-            if multi_msg := _parse_multimsg_json(content, forward_context):
+            if multi_msg := _parse_multimsg_json(content):
+                await _attach_nested_forward(client, multi_msg, forward_context)
                 msg_chain.append(multi_msg)
             else:
                 msg_chain.append(elems.Json(raw=content))
