@@ -151,10 +151,7 @@ from hiro.client.events.group import GroupReaction
 
 async def handle_reaction(client: Client, event: GroupReaction) -> None:
     action = "添加" if event.is_increase else "取消"
-    print(
-        f"群 {event.grp_id} 的消息 {event.seq} "
-        f"{action}了表情 {event.emoji_id}，当前数量：{event.emoji_count}"
-    )
+    print(f"群 {event.grp_id} 的消息 {event.seq} {action}了表情 {event.emoji_id}，当前数量：{event.emoji_count}")
 ```
 
 ### 处理入群申请
