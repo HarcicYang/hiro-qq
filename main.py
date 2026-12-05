@@ -1,12 +1,12 @@
 import asyncio
 import os
 
-from lagrange import Lagrange, install_loguru
-from lagrange.client.client import Client
-from lagrange.client.events.friend import FriendMessage
-from lagrange.client.events.group import GroupMessage, GroupSign, GroupReaction, GroupAdminChange
-from lagrange.client.events.service import ServerKick
-from lagrange.client.message.elems import At, Emoji, ForwardNode, MulitMsg, Quote, Text
+from hiro import Hiro, install_loguru
+from hiro.client.client import Client
+from hiro.client.events.friend import FriendMessage
+from hiro.client.events.group import GroupMessage, GroupSign, GroupReaction, GroupAdminChange
+from hiro.client.events.service import ServerKick
+from hiro.client.message.elems import At, Emoji, ForwardNode, MulitMsg, Quote, Text
 
 
 async def msg_handler(client: Client, event: GroupMessage):
@@ -193,7 +193,7 @@ async def handle_group_admin(client: Client, event: GroupAdminChange):
 #     print("加好友？和我吗？")
 #     await client.set_friend_request(target_uid=event.from_uid, accept=True)
 
-lag = Lagrange(
+hiro = Hiro(
     int(os.environ.get("LAGRANGE_UIN", "0")),
     "linux",
     os.environ.get("LAGRANGE_SIGN_URL", ""),
@@ -201,15 +201,15 @@ lag = Lagrange(
     use_optimum=True,
 )
 install_loguru()  # optional, for better logging
-lag.log.set_level("DEBUG")
+hiro.log.set_level("DEBUG")
 
-lag.subscribe(GroupMessage, msg_handler)
-lag.subscribe(FriendMessage, friend_msg_handler)
-lag.subscribe(ServerKick, handle_kick)
-lag.subscribe(GroupSign, handle_grp_sign)
-lag.subscribe(GroupReaction, handle_group_reaction)
-lag.subscribe(GroupAdminChange, handle_group_admin)
-# lag.subscribe(FriendRequest, handle_friend_req)
+hiro.subscribe(GroupMessage, msg_handler)
+hiro.subscribe(FriendMessage, friend_msg_handler)
+hiro.subscribe(ServerKick, handle_kick)
+hiro.subscribe(GroupSign, handle_grp_sign)
+hiro.subscribe(GroupReaction, handle_group_reaction)
+hiro.subscribe(GroupAdminChange, handle_group_admin)
+# hiro.subscribe(FriendRequest, handle_friend_req)
 
 
-lag.launch()
+hiro.launch()

@@ -1,7 +1,7 @@
 <h1 align="center"> <img src="hiro_chan.webp" width="64px" align="center"> Hiro QQ </h1>
 
 <h3 align="center">
-An Python Implementation of NTQQ PC Protocol, orignates from <a href="https://github.com/Lagrange/lagrange-python">lagrange-python</a>
+A Python implementation of the NTQQ PC protocol, derived from <a href="https://github.com/Lagrange/lagrange-python">lagrange-python</a>
 </h3>
 
 ---

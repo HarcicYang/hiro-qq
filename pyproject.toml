@@ -1,7 +1,7 @@
 [project]
 name = "hiro-qq"
-version = "0.2.0"
-description = "An Python Implementation of NTQQ PC Protocol, orignates from lagrange-python"
+version = "0.3.0"
+description = "A Python implementation of the NTQQ PC protocol, derived from lagrange-python"
 readme = "README.md"
 license = "LGPL-2.1-or-later"
 license-files = ["LICENSE"]
@@ -50,7 +50,7 @@ requires = ["uv_build>=0.12.13,<0.13.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-name = "lagrange"
+module-name = "hiro"
 module-root = ""
 
 [tool.ruff]
@@ -67,5 +67,5 @@ ignore = ["E402", "F403", "F405", "C901", "UP037"]
 [tool.pyrefly]
 preset = "default"
 python-version = "3.10"
-project-includes = ["lagrange"]
+project-includes = ["hiro"]
 min-severity = "warn"
