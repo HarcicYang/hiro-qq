@@ -401,6 +401,7 @@ dev = [
     { name = "loguru" },
     { name = "pyrefly" },
     { name = "ruff" },
+    { name = "types-qrcode" },
 ]
 
 [package.metadata]
@@ -421,6 +422,7 @@ dev = [
     { name = "loguru", specifier = ">=0.7.2" },
     { name = "pyrefly", specifier = ">=1.2.0" },
     { name = "ruff", specifier = ">=0.16.1" },
+    { name = "types-qrcode", specifier = ">=8.2.0" },
 ]
 
 [[package]]
@@ -702,6 +704,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ac/fe/734ec7527029ac757ecf821f143c9f3fcf69149c21f53a044a899b430f5a/ruff-0.16.9-py3-none-win32.whl", hash = "sha256:0e1dbc2073624dee6618d41d0098690a7244654af746704b64759e12b6b6b385", size = 10152355, upload-time = "2026-09-24T20:37:43.025Z" },
     { url = "https://files.pythonhosted.org/packages/14/21/26e4643629b3ebb44f0a06f9c9a53058d63d989415f63a9a3c28e2ee7f22/ruff-0.16.9-py3-none-win_amd64.whl", hash = "sha256:6bd40fec8cd4c8a3d4dd589bd8ad4e6320c13c29234159bfd959a40d529d597b", size = 10592965, upload-time = "2026-09-24T20:37:44.944Z" },
     { url = "https://files.pythonhosted.org/packages/51/60/5fb1a39dbb5ae314d5f59bc7348a63c1d5c20f3cd83914c4b5cb0be31d2d/ruff-0.16.9-py3-none-win_arm64.whl", hash = "sha256:ed1a252039200f57a59eebc063b54beabea67bfbaaca0eeaa7f54b5fbcda2284", size = 10458649, upload-time = "2026-09-24T20:37:46.882Z" },
+]
+
+[[package]]
+name = "types-qrcode"
+version = "8.2.0.20261204"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pillow", version = "12.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "pillow", version = "13.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8b/16/628b329dc1c1ab56d146da77576b560a7c9c00fdf163d107a4a351dbe898/types_qrcode-8.2.0.20261204.tar.gz", hash = "sha256:b19079dc56db4756901afe548a326b47c87fe2ecd55c15787e54818ba61c758f", size = 15586, upload-time = "2026-12-04T02:38:44.295Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/63/c0/191210b1640304d9ecec0d6491ba3dc5e65a18b8a656826fa8547e9586c1/types_qrcode-8.2.0.20261204-py3-none-any.whl", hash = "sha256:73477f2a9f7b2c8acc64e2741c2c4869a3b0bb9e7a1ae01b58563dd78935ad1e", size = 19910, upload-time = "2026-12-04T02:38:43.334Z" },
 ]
 
 [[package]]

@@ -66,7 +66,9 @@ if TYPE_CHECKING:
 
 
 async def build_message(
-    msg_chain: list[Element], compatible=True, forward_func: Callable[..., Coroutine[Any, Any, str]] | None = None
+    msg_chain: list[Element],
+    compatible=True,
+    forward_func: Callable[[MulitMsg, str], Coroutine[Any, Any, str]] | None = None,
 ) -> RichText:
     if not msg_chain:
         raise ValueError("Message chain is empty")
@@ -299,11 +301,11 @@ async def build_message(
                     )
                 )
             elif isinstance(msg, MulitMsg):
+                fileid = str(uuid4())
                 if msg.resid is None:
                     if forward_func is None:
                         continue
-                    msg.resid = await forward_func(msg)
-                fileid = str(uuid4())
+                    msg.resid = await forward_func(msg, fileid)
                 template = {
                     "app": "com.tencent.multimsg",
                     "config": {"autosize": 1, "forward": 1, "round": 1, "type": "normal", "width": 300},
@@ -353,7 +355,7 @@ async def build_message(
 
 async def build_forward_msg(
     forword_msg: MulitMsg,
-    forward_func: Callable[..., Coroutine[Any, Any, str]],
+    forward_func: Callable[[MulitMsg, str], Coroutine[Any, Any, str]],
     *,
     is_group: bool,
 ) -> PbMultiMsgTransmit:
@@ -391,13 +393,25 @@ async def build_forward_msg(
 
 # it should be enterpoint
 async def _get_mulitmsg_resid(
-    client: "Client", forword_msg: MulitMsg, target: str = "", grp_id: int | None = None
+    client: "Client",
+    forword_msg: MulitMsg,
+    target: str = "",
+    grp_id: int | None = None,
+    nested_forwards: dict[str, list[MsgPushBody]] | None = None,
+    file_name: str | None = None,
 ) -> str:
+    trace = {} if nested_forwards is None else nested_forwards
     body = await build_forward_msg(
         forword_msg,
-        get_resid_func(client, target, grp_id),
+        get_resid_func(client, target, grp_id, nested_forwards=trace),
         is_group=grp_id is not None,
     )
+    if file_name is not None:
+        trace[file_name] = body.items[0].buffer.msg
+    if nested_forwards is None:
+        body.items.extend(
+            PbMultiMsgItem(file_name=name, buffer=PbMultiMsgNew(msg=messages)) for name, messages in trace.items()
+        )
 
     packet = await client.send_uni_packet(
         "trpc.group.long_msg_interface.MsgService.SsoSendLongMsg",
@@ -408,9 +422,20 @@ async def _get_mulitmsg_resid(
 
 
 def get_resid_func(
-    client: "Client", target: str = "", grp_id: int | None = None
-) -> Callable[..., Coroutine[Any, Any, str]]:
-    async def wrap(forword_msg: MulitMsg):
-        return await _get_mulitmsg_resid(client, forword_msg, target, grp_id)
+    client: "Client",
+    target: str = "",
+    grp_id: int | None = None,
+    *,
+    nested_forwards: dict[str, list[MsgPushBody]] | None = None,
+) -> Callable[[MulitMsg, str], Coroutine[Any, Any, str]]:
+    async def wrap(forword_msg: MulitMsg, file_name: str):
+        return await _get_mulitmsg_resid(
+            client,
+            forword_msg,
+            target,
+            grp_id,
+            nested_forwards=nested_forwards,
+            file_name=file_name,
+        )
 
     return wrap

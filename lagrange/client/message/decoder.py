@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 from xml.dom import minidom
 import zlib
 from typing import TYPE_CHECKING, cast, Literal
@@ -20,7 +21,39 @@ if TYPE_CHECKING:
     from lagrange.client.client import Client
 
 
-def _parse_multimsg_json(content: bytes) -> elems.MulitMsg | None:
+@dataclass(frozen=True)
+class ForwardContext:
+    outer_res_id: str
+    available_file_names: frozenset[str]
+
+
+def split_forward_res_id(res_id: str) -> tuple[str, str]:
+    # Nested forwards have no resId of their own, so use "<outer>:<fileName>".
+    index = res_id.find(":")
+    if 0 < index < len(res_id) - 1:
+        return res_id[:index], res_id[index + 1 :]
+    return res_id, "MultiMsg"
+
+
+def _resolve_forward_res_id(
+    raw_res_id: str,
+    candidate_file_names: Sequence[str | None],
+    context: ForwardContext | None,
+) -> str | None:
+    if raw_res_id:
+        return raw_res_id
+    if context is None:
+        return None
+    for file_name in candidate_file_names:
+        if file_name and file_name in context.available_file_names:
+            return f"{context.outer_res_id}:{file_name}"
+    return None
+
+
+def _parse_multimsg_json(
+    content: bytes,
+    forward_context: ForwardContext | None = None,
+) -> elems.MulitMsg | None:
     try:
         data = json.loads(content)
     except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
@@ -32,26 +65,38 @@ def _parse_multimsg_json(content: bytes) -> elems.MulitMsg | None:
     if data.get("app") != "com.tencent.multimsg":
         return None
 
-    meta = data.get("meta", {})
+    meta = data.get("meta")
     if not isinstance(meta, dict):
-        return None
+        meta = {}
 
-    detail = meta.get("detail", {})
+    detail = meta.get("detail")
     if not isinstance(detail, dict):
-        return None
+        detail = {}
 
-    resid = detail.get("resid")
-    if not resid:
-        return None
-
-    file_name = ""
+    extra_file_name = ""
     extra = data.get("extra")
+    extra_data = None
     if isinstance(extra, str) and extra.strip():
         try:
             extra_data = json.loads(extra)
         except json.JSONDecodeError:
-            extra_data = {}
-        file_name = extra_data.get("filename", "") if isinstance(extra_data, dict) else ""
+            pass
+    elif isinstance(extra, dict):
+        extra_data = extra
+
+    if isinstance(extra_data, dict) and isinstance(extra_data.get("filename"), str):
+        extra_file_name = extra_data["filename"]
+
+    uniseq = detail.get("uniseq")
+    if not isinstance(uniseq, str):
+        uniseq = ""
+
+    raw_res_id = detail.get("resid")
+    if not isinstance(raw_res_id, str):
+        raw_res_id = ""
+
+    file_name = extra_file_name or uniseq
+    resid = _resolve_forward_res_id(raw_res_id, (extra_file_name, uniseq), forward_context)
 
     return elems.MulitMsg(messages=[], resid=resid, file_name=file_name)
 
@@ -109,7 +154,11 @@ def _prefer_nt_images(content: list[Elems]) -> list[Elems]:
 
 
 async def parse_msg_new(
-    client: "Client", pkg: MsgPushBody, fri_id: str | None = None, grp_id: int | None = None
+    client: "Client",
+    pkg: MsgPushBody,
+    fri_id: str | None = None,
+    grp_id: int | None = None,
+    forward_context: ForwardContext | None = None,
 ) -> Sequence[Element]:
     message = pkg.message
     if message is None:
@@ -370,11 +419,16 @@ async def parse_msg_new(
                     # msg_chain.append(elems.MultiMsg(res_id=service))
                     root: minidom.Document = minidom.parseString(content)
                     msg_elem: minidom.Element = root.getElementsByTagName("msg")[0]
+                    file_name = msg_elem.getAttribute("m_fileName")
                     return [
                         elems.MulitMsg(
                             messages=[],
-                            resid=msg_elem.getAttribute("m_resid"),
-                            file_name=msg_elem.getAttribute("m_fileName"),
+                            resid=_resolve_forward_res_id(
+                                msg_elem.getAttribute("m_resid"),
+                                (file_name,),
+                                forward_context,
+                            ),
+                            file_name=file_name,
                         )
                     ]
                 else:
@@ -408,7 +462,7 @@ async def parse_msg_new(
             else:
                 content = service[1:]
 
-            if multi_msg := _parse_multimsg_json(content):
+            if multi_msg := _parse_multimsg_json(content, forward_context):
                 msg_chain.append(multi_msg)
             else:
                 msg_chain.append(elems.Json(raw=content))

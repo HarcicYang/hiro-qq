@@ -96,7 +96,7 @@ def _encode(builder: ProtoBuilder, tag: int, value: ProtoEncodable):
     else:
         raise Exception("Unsupported wire type in protobuf")
 
-    head = int(tag) << 3 | wire_type
+    head = tag << 3 | wire_type
     builder.write_varint(head)
 
     if wire_type == 0:
@@ -173,4 +173,4 @@ def proto_encode(proto: ProtoInput) -> bytes:
         else:
             _encode(builder, tag, cast(ProtoEncodable, value))
 
-    return bytes(builder.data)
+    return builder.data

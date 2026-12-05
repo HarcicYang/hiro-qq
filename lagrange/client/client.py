@@ -88,7 +88,13 @@ from .events.group import GroupMessage
 from .events.friend import FriendMessage
 from .events.service import ClientOnline, ClientOffline
 from .highway import HighWaySession
-from .message.decoder import parse_friend_msg, parse_grp_msg, parse_msg_new
+from .message.decoder import (
+    ForwardContext,
+    parse_friend_msg,
+    parse_grp_msg,
+    parse_msg_new,
+    split_forward_res_id,
+)
 from .message.elems import Audio, File, ForwardNode, Image, MulitMsg, Video
 from .message.encoder import _get_mulitmsg_resid, build_message
 from .message.types import Element
@@ -224,7 +230,7 @@ class Client(BaseClient):
             (
                 await self.send_uni_packet(
                     f"OidbSvcTrpcTcp.0x{cmd:0>2x}_{sub_cmd}",
-                    OidbRequest(cmd=cmd, sub_cmd=sub_cmd, data=bytes(buf), reserved=reserved).encode(),
+                    OidbRequest(cmd=cmd, sub_cmd=sub_cmd, data=buf, reserved=reserved).encode(),
                     send_only=False,
                     msg_type=msg_type,
                 )
@@ -275,7 +281,7 @@ class Client(BaseClient):
                 file_size=file.file_size,
                 subcmd=1,
                 danger_evel=0,
-                expire_time=int(timestamp() + 7 * 24 * 3600),
+                expire_time=timestamp() + 7 * 24 * 3600,
                 pb_reserve=b"",
                 file_hash=file.file_hash,
             )
@@ -577,7 +583,7 @@ class Client(BaseClient):
             reserved=1,
         )
         if rsp.ret_code:
-            raise AssertionError(rsp.ret_code, str(rsp.err_msg))
+            raise AssertionError(rsp.ret_code, rsp.err_msg)
 
     async def invite_grp_member(self, grp_id: int, uids: list[str] | dict[str, int]) -> int:
         rsp = await self.send_oidb_svc(
@@ -586,7 +592,7 @@ class Client(BaseClient):
             PBGroupInviteRequest.build(grp_id, uids).encode(),
         )
         if rsp.ret_code:
-            raise AssertionError(rsp.ret_code, str(rsp.err_msg))
+            raise AssertionError(rsp.ret_code, rsp.err_msg)
         return PBGroupInviteResponse.decode(rsp.data).seq
 
     async def send_grp_reaction(self, grp_id: int, msg_seq: int, content: str | int, is_cancel=False) -> None:
@@ -598,7 +604,7 @@ class Client(BaseClient):
             PBSendGrpReactionReq.build(grp_id, msg_seq, content).encode(),
         )
         if rsp.ret_code:
-            raise AssertionError(rsp.ret_code, str(rsp.err_msg))
+            raise AssertionError(rsp.ret_code, rsp.err_msg)
 
     async def send_nudge(self, uin: int, grp_id: int = 0) -> int:
         """grp_id=0 when send to friend"""
@@ -845,32 +851,38 @@ class Client(BaseClient):
 
     async def get_forward_msg(self, res_id: str, *, is_group=True) -> MulitMsg:
         """
-        res_id: from MultiMsg
+        res_id: MultiMsg resId, or "<outer>:<fileName>" for a nested forward
         """
         nodes: list[ForwardNode] = []
+        outer_res_id, file_name = split_forward_res_id(res_id)
         rsp = RecvLongMsgRsp.decode(
             (
                 await self.send_uni_packet(
                     "trpc.group.long_msg_interface.MsgService.SsoRecvLongMsg",
-                    RecvLongMsgReq.build(self.uid, res_id, msg_type=1 if is_group else 3).encode(),
+                    RecvLongMsgReq.build(self.uid, outer_res_id, msg_type=1 if is_group else 3).encode(),
                 )
             ).data
         )
         payload = gzip.decompress(rsp.result.payload)
         forward_payload = PbMultiMsgTransmit.decode(payload)
+        items: dict[str, list[MsgPushBody]] = {}
         for item in forward_payload.items:
-            if item.file_name != "MultiMsg":
-                continue
-            for elem in item.buffer.msg:
-                rsp_grp = elem.response_head.rsp_grp
-                forward = elem.content_head.forward
-                nodes.append(
-                    ForwardNode(
-                        content=list(await parse_msg_new(self, elem)),
-                        sender_uin=elem.response_head.from_uin or 0,
-                        sender_nick=rsp_grp.sender_name if rsp_grp else "",
-                        sender_avatar_url=forward.avatar_url if forward else "",
-                        timestamp=elem.content_head.timestamp,
-                    )
+            if item.file_name and item.buffer:
+                items[item.file_name] = item.buffer.msg
+        if "MultiMsg" not in items and forward_payload.messages:
+            items["MultiMsg"] = forward_payload.messages
+
+        context = ForwardContext(outer_res_id, frozenset(items))
+        for elem in items.get(file_name, []):
+            rsp_grp = elem.response_head.rsp_grp
+            forward = elem.content_head.forward
+            nodes.append(
+                ForwardNode(
+                    content=list(await parse_msg_new(self, elem, forward_context=context)),
+                    sender_uin=elem.response_head.from_uin or 0,
+                    sender_nick=rsp_grp.sender_name if rsp_grp else "",
+                    sender_avatar_url=forward.avatar_url if forward else "",
+                    timestamp=elem.content_head.timestamp,
                 )
-        return MulitMsg(messages=nodes, resid=res_id)
+            )
+        return MulitMsg(messages=nodes, resid=res_id, file_name=file_name)

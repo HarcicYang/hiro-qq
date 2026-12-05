@@ -178,7 +178,7 @@ class AndroidTlvBuilder(CommonTlvBuilder):
         guid: bytes,
         tgtgt_key: bytes,
     ) -> bytes:
-        key = md5(password_md5 + bytes(4) + int(uin).to_bytes(4, "big")).digest()
+        key = md5(password_md5 + bytes(4) + uin.to_bytes(4, "big")).digest()
         body = (
             cls()
             .write_i16(4)

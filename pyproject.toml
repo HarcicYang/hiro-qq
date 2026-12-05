@@ -42,6 +42,7 @@ dev = [
     "loguru>=0.7.2",
     "pyrefly>=1.2.0",
     "ruff>=0.16.1",
+    "types-qrcode>=8.2.0",
 ]
 
 [build-system]
@@ -67,3 +68,4 @@ ignore = ["E402", "F403", "F405", "C901", "UP037"]
 preset = "default"
 python-version = "3.10"
 project-includes = ["lagrange"]
+min-severity = "warn"
